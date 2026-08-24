@@ -1,8 +1,8 @@
 # PMSM Field Oriented Control (FOC) — GM3506 / XMC4700
 
-**Project Status:** ✅ **STABILITY ANALYSIS COMPLETE** — FOC architecture verified via Bode/Nyquist/Nichols plots; Phase Margin 77.7° (current loops), 95.2° (speed loop); cascaded design decoupling validated  
-**Current Session:** [session_11_08_2026.md](session_11_08_2026.md) (Closed-loop stability analysis: linearization setup, Bode/Nyquist/Nichols plots for all 3 loops, phase/gain margin verification, Nyquist encirclement test, sampling theorem validation)  
-**Last Updated:** 11-08-2026 ✅ **FREQUENCY-DOMAIN STABILITY VERIFIED**
+**Project Status:** ✅ **EKF & SAMPLING VALIDATION COMPLETE** — Extended Kalman Filter (EKF) noise rejection verified with noisy current inputs; PWM-synchronized sampling implemented and validated; MATLAB simulation now matches real embedded FOC hardware behavior  
+**Current Session:** [session_21-08-2026.md](session_21-08-2026.md) (EKF robustness with noisy inputs, PWM-synchronized current sampling at carrier peak, synchronized PI controller execution, hardware behavior validation in simulation)  
+**Last Updated:** 21-08-2026 ✅ **HARDWARE-SIMULATION FIDELITY ACHIEVED**
 
 ---
 
@@ -103,6 +103,7 @@ This project demonstrates **systematic root-cause analysis** at multiple abstrac
 | [session_07-05-2026.md](session_07-05-2026.md) | **TLE9879 BLDC Shield Discovery:** Critical discovery — TLE9879QXA40 contains embedded ARM M3 + pre-programmed FOC + SPI-configurable (NOT dumb gate driver) | ✅ Complete |
 | [session_10-08-2026.md](session_10-08-2026.md) | **Extended Kalman Filter (EKF) Design & Implementation:** State estimation from current measurements alone (i_α, i_β); α-β frame to avoid θ dependency; validates observability without encoder; robust to load transients; validated in SIL | ✅ Complete |
 | [session_11_08_2026.md](session_11_08_2026.md) | **Closed-Loop Stability Analysis:** Linearization via loop breaks in Control System Designer; Bode/Nyquist/Nichols plots for Id/Iq/speed loops; Phase Margin 77.7° (current), 95.2° (speed); Gain Margin ~70 dB (current), >6 dB (speed); Sampling theorem validation (BW << Nyquist); 100× cascade frequency separation verified | ✅ Complete |
+| [session_21-08-2026.md](session_21-08-2026.md) | **EKF Robustness & PWM-Synchronized Sampling:** Topic 1: EKF noise rejection with noisy ADC inputs (iq_estimate cleaner than raw measurements, no phase lag); Topic 2: PWM peak-triggered sampling (carrier > 0.99 detection, 20 kHz ISR behavior, hardware-simulation fidelity validation) | ✅ Complete |
 | [motor_parameters_derivation.md](motor_parameters_derivation.md) | Motor parameters: physics-based J & B calculation | Reference |
 
 
@@ -180,9 +181,10 @@ Execution rate of embedded control functions is NOT inherited from block diagram
 - **Phase 7: Firmware build & link resolution (profile.c integration, DAVE build system)** ✓
 - **Phase 8: TLE9879 shield discovery (embedded FOC architecture + SPI config)** ✓
 - **Phase 9: EKF observer implementation (state estimation from currents alone, α-β frame, SIL validation)** ✓
+- **Phase 10: EKF robustness & PWM-synchronized sampling (noise rejection validated, hardware-simulation fidelity achieved)** ✓
 
 **🔄 In Progress:**
-- **Phase 9: Hardware architecture planning** (Post-TLE9879 discovery: master/slave architecture)
+- **Phase 11: Hardware architecture planning** (Post-TLE9879 discovery: master/slave architecture, EKF firmware integration)
 
 **⏳ Upcoming:**
 - Current sensors integration
@@ -197,7 +199,8 @@ Execution rate of embedded control functions is NOT inherited from block diagram
 ### MATLAB/Simulink (Model Development & Validation)
 - ✅ **EKF observer design** [session_10-08-2026.md](session_10-08-2026.md) — State estimation from currents alone; α-β frame; observability proven; SIL validated
 - ✅ **Closed-loop stability analysis** [session_11_08_2026.md](session_11_08_2026.md) — Bode/Nyquist/Nichols linearization; PM/GM verified for all 3 loops; sampling theorem validated
-- 🔄 **Next:** Parameter sensitivity sweeps (Lq/Rs/Vdc variations), time-domain transient validation
+- ✅ **EKF robustness & sampling validation** [session_21-08-2026.md](session_21-08-2026.md) — EKF noise rejection verified (iq_estimates substantially cleaner than noisy inputs, no phase lag); PWM-synchronized sampling implemented (peak detection threshold 0.99, hardware ISR behavior replicated); MATLAB simulation now matches real embedded FOC
+- 🔄 **Next:** Firmware integration with EKF + synchronized sampling, parameter sensitivity sweeps (Lq/Rs/Vdc variations)
 
 ### XMC4700 Firmware (Embedded FOC Implementation)
 - ✅ **Base firmware** [session_17-04-2026.md](session_17-04-2026.md) — FOC + motor model + PWM in C; 20 kHz ISR; real encoder feedback (CCU4 capture)
@@ -222,6 +225,7 @@ Execution rate of embedded control functions is NOT inherited from block diagram
 **MATLAB/Simulink (Model):**
 | File | Purpose | Status |
 |------|---------|--------|
+| [session_21-08-2026.md](session_21-08-2026.md) | EKF robustness (noisy inputs, iq_estimate validation) + PWM-synchronized sampling (peak detection threshold 0.99, hardware ISR replication, controller block timing) | ✅ Complete |
 | [session_11_08_2026.md](session_11_08_2026.md) | Stability analysis: linearization setup, Bode/Nyquist/Nichols plots, PM/GM margins | ✅ Complete |
 | [session_10-08-2026.md](session_10-08-2026.md) | EKF observer design (α-β frame, observability, SIL validation) | ✅ Complete |
 | [simulation_basic_sil.slx](simulation_basic_sil.slx) | Full FOC system model with motor, controllers, inverter | ✅ Reference |

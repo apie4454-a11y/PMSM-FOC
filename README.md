@@ -1,7 +1,7 @@
 # PMSM Field Oriented Control (FOC) — GM3506 / XMC4700
 
-**Status:** ✅ **Stability Analysis Complete** — Closed-loop FOC verified via Bode/Nyquist/Nichols plots; Phase Margin 77.7° (current), 95.2° (speed); cascaded design validated  
-**Last Updated:** 11-08-2026
+**Status:** ✅ **EKF & PWM-Synchronized Sampling Validated** — Extended Kalman Filter (EKF) noise rejection verified with noisy current inputs; PWM peak-triggered sampling implemented and hardware-simulation fidelity achieved  
+**Last Updated:** 21-08-2026
 
 ## What Is This?
 
@@ -22,6 +22,8 @@ A complete **Field Oriented Control (FOC) implementation** for a high-speed gimb
 ✅ **Autonomous RTT streaming** — Real-time data logging without UART handshake dependency  
 ✅ **Generic CSV plotter tools** — MATLAB & Python plotters for cross-project reuse  
 ✅ **Extended Kalman Filter (EKF)** — Motor angle & speed estimation from current measurements alone (no encoder dependency, observability proven)  
+✅ **EKF noise rejection validated** — Noisy current measurements (ADC quantization + switching noise) effectively filtered; iq_estimates cleaner than raw inputs, no phase lag  
+✅ **PWM-synchronized sampling** — Current sampling and PI controller execution synchronized to PWM peak (20 kHz); hardware ISR behavior replicated in simulation; MATLAB model now matches embedded FOC  
 ✅ **TLE9879 embedded FOC discovered** — Power shield contains ARM M3 microcontroller with pre-programmed FOC firmware (SPI configurable)  
 ✅ **Systematic debugging** — 3 major root causes found via methodical analysis (not random guessing)
 
@@ -53,6 +55,7 @@ A complete **Field Oriented Control (FOC) implementation** for a high-speed gimb
 | Encoder integration | ✅ Complete | CCU4 capture, real rotor feedback |
 | Hardware validation | ✅ Complete | 3 bugs fixed, dq→abc math proven, UART confirmed |
 | Closed-loop stability analysis | ✅ Complete | Linearization + Bode/Nyquist/Nichols plots; PM/GM verified for all 3 loops |
+| EKF robustness & PWM-synchronized sampling | ✅ Complete | EKF noise rejection validated (iq_estimates clean, no lag); PWM-synchronized sampling at carrier peak (0.99 threshold); hardware-simulation fidelity achieved |
 | Closed-loop speed control | 🔄 In Progress | Motor tracking under load (Phase 3 refinement) |
 | Current sensors | ⏳ Upcoming | 3-phase current measurement for true closed-loop |
 
@@ -89,6 +92,7 @@ Each victory demonstrates **systematic root-cause analysis** across abstraction 
 - [session_19-04-2026.md](session_19-04-2026.md) — Latest hardware validation results
 - [session_10-08-2026.md](session_10-08-2026.md) — EKF observer implementation & validation
 - [session_11_08_2026.md](session_11_08_2026.md) — Closed-loop stability analysis: Bode/Nyquist/Nichols plots with linearization setup
+- [session_21-08-2026.md](session_21-08-2026.md) — EKF robustness & PWM-synchronized sampling (noise rejection validation, hardware-simulation fidelity)
 - Session files in root — Day-by-day development log
 
 **6. Verify Stability (Before Hardware)**
@@ -108,6 +112,8 @@ Each victory demonstrates **systematic root-cause analysis** across abstraction 
 - Real-time rotor angle feedback (encoder)
 - UART telemetry and command interface
 - Load transient response (PI controller settling < 100 ms)
+- Extended Kalman Filter (EKF) state estimation from noisy currents
+- PWM-synchronized current sampling and controller execution (hardware ISR behavior in simulation)
 
 ---
 
