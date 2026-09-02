@@ -1,3 +1,11 @@
+# IDE & Editor
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Git
+.git/
+
 # MATLAB/Simulink build artifacts
 *.slxc
 slprj/
@@ -18,28 +26,27 @@ slprj/
 # Compiled/generated code
 *.p
 *.mex*
-
-# IDE
-.vscode/
-.DS_Store
-Thumbs.db
-
-# Git
-.git/
-
-# DAVE Project
-Dave/
-Debug/
-Release/
-build/
-.settings/
-.cproject
-.project
-
-# Embedded build artifacts
 *.o
 *.d
 *.elf
 *.hex
 *.map
 *.lst
+
+# DAVE/Embedded IDE generated code (keep only main.c and custom source)
+**/Libraries/
+**/Drivers/
+**/Config/
+**/dave/
+**/Dave/
+**/Debug/
+**/Release/
+**/build/
+**/LLD/
+**/.settings/
+**/.cproject
+**/.project
+
+# Large documentation files
+**/Infineon-Board_User_Manual_XMC4700_XMC4800_Relax_Kit_Series-UM-v01_02-EN.pdf
+**/Docs/*.pdf
