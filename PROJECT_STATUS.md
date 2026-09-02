@@ -1,7 +1,7 @@
 # PMSM Field Oriented Control (FOC) — GM3506 / XMC4700
 
-**Project Status:** ✅ **EKF & SAMPLING VALIDATION COMPLETE** — Extended Kalman Filter (EKF) noise rejection verified with noisy current inputs; PWM-synchronized sampling implemented and validated; MATLAB simulation now matches real embedded FOC hardware behavior  
-**Current Session:** [session_21-08-2026.md](session_21-08-2026.md) (EKF robustness with noisy inputs, PWM-synchronized current sampling at carrier peak, synchronized PI controller execution, hardware behavior validation in simulation)  
+**Project Status:** ✅ **SIL/PIL CODE GENERATION VALIDATED** — MIL model restructured for clean controller isolation; Embedded Coder generates C code for ARM Cortex-M4 (XMC4700); PIL architecture established with UART blocking handshake; SIL and PIL test results confirm controller executes correctly on hardware
+**Current Session:** [session_24-08-2026.md](session_24-08-2026.md) (MIL restructuring, SIL code generation, PIL architecture with XMC firmware, Park/Clarke simplification, SIL vs PIL validation)
 **Last Updated:** 21-08-2026 ✅ **HARDWARE-SIMULATION FIDELITY ACHIEVED**
 
 ---
@@ -104,6 +104,7 @@ This project demonstrates **systematic root-cause analysis** at multiple abstrac
 | [session_10-08-2026.md](session_10-08-2026.md) | **Extended Kalman Filter (EKF) Design & Implementation:** State estimation from current measurements alone (i_α, i_β); α-β frame to avoid θ dependency; validates observability without encoder; robust to load transients; validated in SIL | ✅ Complete |
 | [session_11_08_2026.md](session_11_08_2026.md) | **Closed-Loop Stability Analysis:** Linearization via loop breaks in Control System Designer; Bode/Nyquist/Nichols plots for Id/Iq/speed loops; Phase Margin 77.7° (current), 95.2° (speed); Gain Margin ~70 dB (current), >6 dB (speed); Sampling theorem validation (BW << Nyquist); 100× cascade frequency separation verified | ✅ Complete |
 | [session_21-08-2026.md](session_21-08-2026.md) | **EKF Robustness & PWM-Synchronized Sampling:** Topic 1: EKF noise rejection with noisy ADC inputs (iq_estimate cleaner than raw measurements, no phase lag); Topic 2: PWM peak-triggered sampling (carrier > 0.99 detection, 20 kHz ISR behavior, hardware-simulation fidelity validation) | ✅ Complete |
+| [session_24-08-2026.md](session_24-08-2026.md) | **MIL Model Restructuring for SIL/PIL:** Topic 1: Controller isolation with function call triggers (current 5e-5 s, speed 5e-4 s, Rate Transition block); Topic 2: SIL code generation (Embedded Coder, ARM Cortex-M target, MinGW setup); Topic 3: PIL architecture (UART blocking handshake, XMC4700 main.c implementation, float precision rationale); Topic 4: Park/Clarke algebraic matrix operations | ✅ Complete |
 | [motor_parameters_derivation.md](motor_parameters_derivation.md) | Motor parameters: physics-based J & B calculation | Reference |
 
 

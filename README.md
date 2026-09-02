@@ -1,7 +1,7 @@
 # PMSM Field Oriented Control (FOC) — GM3506 / XMC4700
 
-**Status:** ✅ **EKF & PWM-Synchronized Sampling Validated** — Extended Kalman Filter (EKF) noise rejection verified with noisy current inputs; PWM peak-triggered sampling implemented and hardware-simulation fidelity achieved  
-**Last Updated:** 21-08-2026
+**Status:** ✅ **SIL/PIL Code Generation Validated** — Embedded Coder generates C code for ARM Cortex-M4 (XMC4700); PIL testing on hardware confirms correct controller execution  
+**Last Updated:** 24-08-2026
 
 ## What Is This?
 
@@ -24,6 +24,7 @@ A complete **Field Oriented Control (FOC) implementation** for a high-speed gimb
 ✅ **Extended Kalman Filter (EKF)** — Motor angle & speed estimation from current measurements alone (no encoder dependency, observability proven)  
 ✅ **EKF noise rejection validated** — Noisy current measurements (ADC quantization + switching noise) effectively filtered; iq_estimates cleaner than raw inputs, no phase lag  
 ✅ **PWM-synchronized sampling** — Current sampling and PI controller execution synchronized to PWM peak (20 kHz); hardware ISR behavior replicated in simulation; MATLAB model now matches embedded FOC  
+✅ **SIL/PIL architecture** — MIL model restructured for clean controller isolation; Embedded Coder generates C code; PIL testing on XMC4700 via UART handshake validates hardware execution  
 ✅ **TLE9879 embedded FOC discovered** — Power shield contains ARM M3 microcontroller with pre-programmed FOC firmware (SPI configurable)  
 ✅ **Systematic debugging** — 3 major root causes found via methodical analysis (not random guessing)
 
@@ -93,6 +94,7 @@ Each victory demonstrates **systematic root-cause analysis** across abstraction 
 - [session_10-08-2026.md](session_10-08-2026.md) — EKF observer implementation & validation
 - [session_11_08_2026.md](session_11_08_2026.md) — Closed-loop stability analysis: Bode/Nyquist/Nichols plots with linearization setup
 - [session_21-08-2026.md](session_21-08-2026.md) — EKF robustness & PWM-synchronized sampling (noise rejection validation, hardware-simulation fidelity)
+- [session_24-08-2026.md](session_24-08-2026.md) — MIL model restructuring for SIL/PIL (controller isolation, Embedded Coder setup, PIL UART architecture, XMC firmware)
 - Session files in root — Day-by-day development log
 
 **6. Verify Stability (Before Hardware)**
