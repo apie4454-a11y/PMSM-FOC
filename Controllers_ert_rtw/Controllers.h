@@ -3,9 +3,9 @@
  *
  * Code generated for Simulink model 'Controllers'.
  *
- * Model version                  : 1.239
+ * Model version                  : 1.263
  * Simulink Coder version         : 9.8 (R2022b) 13-May-2022
- * C/C++ source code generated on : Tue Aug 25 11:49:06 2026
+ * C/C++ source code generated on : Tue Oct  6 16:37:01 2026
  *
  * Target selection: ert.tlc
  * Embedded hardware selection: ARM Compatible->ARM Cortex-M
@@ -42,9 +42,9 @@ typedef struct {
 typedef struct {
   real_T UD_DSTATE;                    /* '<S108>/UD' */
   real_T Integrator_DSTATE;            /* '<S149>/Integrator' */
-  real_T Integrator_DSTATE_o;          /* '<S41>/Integrator' */
-  real_T UD_DSTATE_k;                  /* '<S5>/UD' */
-  real_T Integrator_DSTATE_n;          /* '<S91>/Integrator' */
+  real_T UD_DSTATE_c;                  /* '<S5>/UD' */
+  real_T Integrator_DSTATE_l;          /* '<S41>/Integrator' */
+  real_T Integrator_DSTATE_e;          /* '<S91>/Integrator' */
   real_T RateTransition_Buffer0;       /* '<S1>/Rate Transition' */
   uint32_T Speed_controller_PREV_T;    /* '<S1>/Speed_controller' */
   uint32_T Current_controller_PREV_T;  /* '<S1>/Current_controller' */
@@ -194,7 +194,7 @@ extern RT_MODEL_Controllers_T *const Controllers_M;
  * '<S37>'  : 'simulation_basic/Controllers/Current_controller/id_controller/Filter ICs/Disabled'
  * '<S38>'  : 'simulation_basic/Controllers/Current_controller/id_controller/I Gain/Internal Parameters'
  * '<S39>'  : 'simulation_basic/Controllers/Current_controller/id_controller/Ideal P Gain/Passthrough'
- * '<S40>'  : 'simulation_basic/Controllers/Current_controller/id_controller/Ideal P Gain Fdbk/Disabled'
+ * '<S40>'  : 'simulation_basic/Controllers/Current_controller/id_controller/Ideal P Gain Fdbk/Passthrough'
  * '<S41>'  : 'simulation_basic/Controllers/Current_controller/id_controller/Integrator/Discrete'
  * '<S42>'  : 'simulation_basic/Controllers/Current_controller/id_controller/Integrator ICs/Internal IC'
  * '<S43>'  : 'simulation_basic/Controllers/Current_controller/id_controller/N Copy/Disabled wSignal Specification'
@@ -203,15 +203,15 @@ extern RT_MODEL_Controllers_T *const Controllers_M;
  * '<S46>'  : 'simulation_basic/Controllers/Current_controller/id_controller/Parallel P Gain/Internal Parameters'
  * '<S47>'  : 'simulation_basic/Controllers/Current_controller/id_controller/Reset Signal/Disabled'
  * '<S48>'  : 'simulation_basic/Controllers/Current_controller/id_controller/Saturation/Enabled'
- * '<S49>'  : 'simulation_basic/Controllers/Current_controller/id_controller/Saturation Fdbk/Disabled'
+ * '<S49>'  : 'simulation_basic/Controllers/Current_controller/id_controller/Saturation Fdbk/Passthrough'
  * '<S50>'  : 'simulation_basic/Controllers/Current_controller/id_controller/Sum/Sum_PI'
- * '<S51>'  : 'simulation_basic/Controllers/Current_controller/id_controller/Sum Fdbk/Disabled'
+ * '<S51>'  : 'simulation_basic/Controllers/Current_controller/id_controller/Sum Fdbk/Enabled'
  * '<S52>'  : 'simulation_basic/Controllers/Current_controller/id_controller/Tracking Mode/Disabled'
  * '<S53>'  : 'simulation_basic/Controllers/Current_controller/id_controller/Tracking Mode Sum/Passthrough'
  * '<S54>'  : 'simulation_basic/Controllers/Current_controller/id_controller/Tsamp - Integral/External Ts'
  * '<S55>'  : 'simulation_basic/Controllers/Current_controller/id_controller/Tsamp - Ngain/Passthrough'
- * '<S56>'  : 'simulation_basic/Controllers/Current_controller/id_controller/postSat Signal/Forward_Path'
- * '<S57>'  : 'simulation_basic/Controllers/Current_controller/id_controller/preSat Signal/Forward_Path'
+ * '<S56>'  : 'simulation_basic/Controllers/Current_controller/id_controller/postSat Signal/Feedback_Path'
+ * '<S57>'  : 'simulation_basic/Controllers/Current_controller/id_controller/preSat Signal/Feedback_Path'
  * '<S58>'  : 'simulation_basic/Controllers/Current_controller/iq_controller/Anti-windup'
  * '<S59>'  : 'simulation_basic/Controllers/Current_controller/iq_controller/D Gain'
  * '<S60>'  : 'simulation_basic/Controllers/Current_controller/iq_controller/Filter'
@@ -244,7 +244,7 @@ extern RT_MODEL_Controllers_T *const Controllers_M;
  * '<S87>'  : 'simulation_basic/Controllers/Current_controller/iq_controller/Filter ICs/Disabled'
  * '<S88>'  : 'simulation_basic/Controllers/Current_controller/iq_controller/I Gain/Internal Parameters'
  * '<S89>'  : 'simulation_basic/Controllers/Current_controller/iq_controller/Ideal P Gain/Passthrough'
- * '<S90>'  : 'simulation_basic/Controllers/Current_controller/iq_controller/Ideal P Gain Fdbk/Disabled'
+ * '<S90>'  : 'simulation_basic/Controllers/Current_controller/iq_controller/Ideal P Gain Fdbk/Passthrough'
  * '<S91>'  : 'simulation_basic/Controllers/Current_controller/iq_controller/Integrator/Discrete'
  * '<S92>'  : 'simulation_basic/Controllers/Current_controller/iq_controller/Integrator ICs/Internal IC'
  * '<S93>'  : 'simulation_basic/Controllers/Current_controller/iq_controller/N Copy/Disabled wSignal Specification'
@@ -253,15 +253,15 @@ extern RT_MODEL_Controllers_T *const Controllers_M;
  * '<S96>'  : 'simulation_basic/Controllers/Current_controller/iq_controller/Parallel P Gain/Internal Parameters'
  * '<S97>'  : 'simulation_basic/Controllers/Current_controller/iq_controller/Reset Signal/Disabled'
  * '<S98>'  : 'simulation_basic/Controllers/Current_controller/iq_controller/Saturation/Enabled'
- * '<S99>'  : 'simulation_basic/Controllers/Current_controller/iq_controller/Saturation Fdbk/Disabled'
+ * '<S99>'  : 'simulation_basic/Controllers/Current_controller/iq_controller/Saturation Fdbk/Passthrough'
  * '<S100>' : 'simulation_basic/Controllers/Current_controller/iq_controller/Sum/Sum_PI'
- * '<S101>' : 'simulation_basic/Controllers/Current_controller/iq_controller/Sum Fdbk/Disabled'
+ * '<S101>' : 'simulation_basic/Controllers/Current_controller/iq_controller/Sum Fdbk/Enabled'
  * '<S102>' : 'simulation_basic/Controllers/Current_controller/iq_controller/Tracking Mode/Disabled'
  * '<S103>' : 'simulation_basic/Controllers/Current_controller/iq_controller/Tracking Mode Sum/Passthrough'
  * '<S104>' : 'simulation_basic/Controllers/Current_controller/iq_controller/Tsamp - Integral/External Ts'
  * '<S105>' : 'simulation_basic/Controllers/Current_controller/iq_controller/Tsamp - Ngain/Passthrough'
- * '<S106>' : 'simulation_basic/Controllers/Current_controller/iq_controller/postSat Signal/Forward_Path'
- * '<S107>' : 'simulation_basic/Controllers/Current_controller/iq_controller/preSat Signal/Forward_Path'
+ * '<S106>' : 'simulation_basic/Controllers/Current_controller/iq_controller/postSat Signal/Feedback_Path'
+ * '<S107>' : 'simulation_basic/Controllers/Current_controller/iq_controller/preSat Signal/Feedback_Path'
  * '<S108>' : 'simulation_basic/Controllers/Speed_controller/Discrete Derivative'
  * '<S109>' : 'simulation_basic/Controllers/Speed_controller/Filtered Derivative (Discrete or Continuous)'
  * '<S110>' : 'simulation_basic/Controllers/Speed_controller/speed_controller'

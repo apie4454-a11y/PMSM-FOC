@@ -1,5 +1,7 @@
 # Session 10-04-2026 (Update 2): CCU8 Migration Complete
 
+> *Historical log. Values superseded on 06-10-2026: λf = 3.55 mWb (with √3), R = 2.8 Ω and L = 2 mH per phase, Vdc = 36 V, iq ±1 A, margins PM ≈ 72° / GM 10.1–10.4 dB. The project is verified up to PIL only; no closed-loop hardware validation or real-time ISR on the motor. See CORRECTIONS_05-10-2026.md (PMSM folder).*
+
 **Date:** 10-04-2026 (Afternoon Update)  
 **Focus:** Migrated all PWM documentation from CCU4 to CCU8 (hardware dead time)  
 **Status:** ✅ CCU8 package ready for implementation

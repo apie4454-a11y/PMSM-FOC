@@ -1,20 +1,20 @@
 %% GM3506 Motor Parameters - Inverted Pendulum Project
 % This file defines all motor parameters used across simulation phases.
-% Source: User measurements for iPower GM3506 Gimbal Motor.
+% Source: iFlight datasheet + measurement (R line-to-line); L assumed; J, B estimated.
 close all; clc;
 
 %% ========== MOTOR ELECTRICAL PARAMETERS ==========
 motor.name = 'iPower GM3506 Gimbal Motor';
 
 % Phase resistance [Ohm]
-motor.R_phase = 5.6;               % Per-phase (datasheet)
-motor.R = motor.R_phase;           % one version of gemini tells no need to scale down
-%motor.R = 8.4;                     % d-q equivalent with 2/3 amplitude-invariant Clarke transform (3/2 * R_phase)
+motor.R_phase = 2.8;               % Per phase = datasheet 5.6 Ohm line-to-line / 2 (measured 5.7-5.8 Ohm)
+motor.R = motor.R_phase;           % dq model uses the per-phase value (amplitude-invariant transform, no 3/2 scaling)
+%motor.R = 8.4;                     % INCORRECT (kept for reference): R is not scaled by 3/2 in the dq model
 
 % Phase inductance [H]
 motor.L_phase = 0.002;             % Per-phase inductance (2 mH)
-motor.L = motor.L_phase;           % one version of gemini tells no need to scale down
-%motor.L = 0.003;                   % d-q equivalent with 3/2 scaling (1.5 * L_phase)
+motor.L = motor.L_phase;           % dq model uses the per-phase value (Ld = Lq = L for this surface PMSM)
+%motor.L = 0.003;                   % INCORRECT (kept for reference): L is not scaled by 3/2 in the dq model
 
 % KV Rating and Back EMF Constant
 motor.Kv = 141.4;                  % Derived from 2262 RPM / 16V (datasheet average, no-load)
@@ -28,7 +28,7 @@ motor.pp = motor.poles / 2;        % 11 Pole Pairs
 motor.Ke_total = 1 / (motor.Kv * (2*pi/60)); 
 
 % Flux Linkage [Wb] (Used in dq equations: vq = ... + omega_e * lambda_f)
-motor.lambda_f = motor.Ke_total / motor.pp; 
+motor.lambda_f = motor.Ke_total / (sqrt(3) * motor.pp); 
 
 % Torque constant [N·m/A]
 % Relationship for PMSM: Kt = 1.5 * pp * lambda_f
@@ -41,24 +41,22 @@ motor.I_rated = 1.0;               % Rated load current [A]
 %% ========== MOTOR MECHANICAL PARAMETERS ==========
 % Two sets of parameters for comparison and validation:
 % SET 1 (LEGACY): Original estimates [2.2e-5, 1e-6]
-% SET 2 (CALCULATED): Derived from iFligh specs via power analysis [3.8e-6, 4.5e-5]
+% SET 2 (CALCULATED): Estimated from iFlight datasheet data via power analysis [3.8e-6, 4.5e-5]
 
 % --- LEGACY PARAMETERS (Session 09-04 Start) ---
 motor.J_legacy = 2.2e-5;           % Legacy: "User measured" inertia (overestimated)
 motor.B_legacy = 1e-6;             % Legacy: "User measured" damping (greatly underestimated)
-% Legacy Ki settling time: 28 seconds (slow)
-% Legacy Ki×20 settling time: 7 seconds (empirical compensation for wrong J,B)
 
 % --- CALCULATED PARAMETERS (Session 09-04 Physics-Based) ---
-% Derived from iFligh GM3506 datasheet specifications:
+% Estimated from iFlight GM3506 datasheet data:
 %   - No-load power analysis: 2.72 W input @ 16V, 0.17A
-%   - Rotor geometry: OD ~36 mm, mass ~22 g (30% of 72g total)
+%   - Rotor geometry (assumed): OD ~36 mm, mass ~22 g (30% of 72 g; datasheet says 64 g).
+%     The GM3506 is an outrunner, so J may be up to ~7e-6; measure to confirm.
 %   - Angular velocity: 2262 RPM = 236.8 rad/s
 %   - Mechanical loss: 2.56 W, B·ω² dominates damping
 %
 motor.J_calc = 3.8e-6;             % Calculated: J = 0.5×m×(r_o² + r_i²) = 3.8e-6
 motor.B_calc = 4.5e-5;             % Calculated: B from P_mech = B·ω² + T_f·ω = 4.5e-5
-% Calculated Ki settling time: 7 seconds (no ×20 multiplier needed!)
 
 % --- ACTIVE SET (Switch here to test) ---
 % Option A: Use calculated values (physics-based, validated)
@@ -78,7 +76,7 @@ inverter.fsw = 20e3;               % 20 kHz switching frequency
 inverter.Ts = 1 / inverter.fsw;    % Control sampling time
 
 % DC-link voltage [V]
-inverter.Vdc = 59;                 % SVPWM minimum for 2262 RPM @ 1A MTPA with 15% transient margin
+inverter.Vdc = 36;                 % Sine-triangle: 13.1 V needed per phase at 2262 rpm, 1 A -> 30 V with 15% margin; 36 V for headroom
 
 %% ========== CONTROL LOOP PARAMETERS ==========
 % Target Bandwidth for Current Loops [Hz]
@@ -104,11 +102,11 @@ speed.omega_bw = 2 * pi * speed.f_bw_speed;
 % The legacy J and B values (2.2e-5, 1e-6) were severely mismatched to reality.
 % This manifested as: "need Ki×20 to get 7 second settling"
 % 
-% After calculating from iFligh specs via no-load power analysis:
+% After calculating from iFlight specs via no-load power analysis:
 %   Legacy B = 1e-6 was 45× too LOW (actual ≈ 4.5e-5)
 %   Legacy J = 2.2e-5 was 5.8× too HIGH (actual ≈ 3.8e-6)
 %
-% Result: Ki formula (B × ω) now naturally gives 7-second settling.
+% Result: Ki = B·ωbw cancels the mechanical pole; no ×20 multiplier needed.
 % The ×20 multiplier was compensation for wrong parameters, not a tuning feature.
 %
 % Compare:
@@ -120,12 +118,12 @@ speed.Ki_speed = motor.B * speed.omega_bw;
 
 %% ========== SIMULATION PARAMETERS ==========
 sim.t_end = 2.0;                   % Total simulation time [seconds]
-sim.t_step = 5e-6;                 % Solver step (must be < Ts, reverted to 5e-6 for discrete PI stability)
+sim.t_step = 1e-6;                 % Documentation only: the model's fixed step (1e-6 s) is set in simulation_basic.slx
 
 %% ========== SAVE TO WORKSPACE & PRINT ==========
 fprintf('\n========== %s LOADED ==========\n', motor.name);
 fprintf('Resistance (R): %.2f Ω | Inductance (L): %.2f mH\n', motor.R, motor.L*1e3);
-fprintf('Kv: %d RPM/V | Kt: %.4f Nm/A\n', motor.Kv, motor.Kt);
+fprintf('Kv: %.1f RPM/V | Kt: %.4f Nm/A\n', motor.Kv, motor.Kt);
 fprintf('Pole Pairs: %d | Flux Linkage: %.6f Wb\n', motor.pp, motor.lambda_f);
 fprintf('---------------------------------------------\n');
 

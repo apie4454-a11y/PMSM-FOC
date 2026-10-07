@@ -1,4 +1,7 @@
 # FOC Motor Control Validation Test Plan
+
+> **Status note (06-10-2026):** this is the April 2026 test plan, written before the motor-parameter correction. Its 51 V / 59 V scenarios, λm = 0.00611 Wb and R = 8.4 Ω are superseded: current values are λf = 3.55 mWb, R = 2.8 Ω per phase, L = 2 mH, Vdc = 36 V (≈13.1 V needed per phase at 2262 rpm, 1 A). The hardware tests (section 6) have not been executed.
+
 **Project:** iPower GM3506 Gimbal Motor with Field-Oriented Control (FOC)  
 **Date Created:** April 1, 2026  
 **Status:** In Progress  

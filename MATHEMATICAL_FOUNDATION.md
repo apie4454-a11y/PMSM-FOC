@@ -37,16 +37,16 @@ Where:
 
 | Parameter | Symbol | Value | Unit | Source |
 |-----------|--------|-------|------|--------|
-| Phase resistance | $R$ | 5.6 | Ω | Datasheet |
-| Phase inductance | $L$ | 2.0 | mH | Datasheet |
-| Back-EMF constant | $K_v$ | 141.4 | RPM/V | Datasheet (2262 RPM @ 16V) |
-| Flux linkage | $\lambda_m$ | 0.00611 | Wb | $\lambda_m = 1/(K_v \times 2\pi/60 \times p_p)$ |
+| Phase resistance | $R$ | 2.8 | Ω | Per phase: datasheet 5.6 Ω is line-to-line (measured 5.7–5.8 Ω) |
+| Phase inductance | $L$ | 2.0 | mH | Assumed (not on the datasheet) |
+| Speed constant | $K_v$ | 141.4 | RPM/V | Datasheet no-load 2262 RPM @ 16 V (DC supply = line-to-line referenced) |
+| Flux linkage | $\lambda_m$ | 0.00355 | Wb | $\lambda_m = 60/(2\pi \sqrt{3}\, p_p K_v)$ (÷√3: line-to-line Kv → per-phase peak) |
 | Pole pairs | $p_p$ | 11 | — | 22P configuration |
-| Torque constant | $K_t$ | 0.0867 | N·m/A | $K_t = 1.5 \times p_p \times \lambda_m$ |
+| Torque constant | $K_t$ | 0.0586 | N·m/A | $K_t = 1.5 \times p_p \times \lambda_m$ (datasheet: 600 g·cm at 1 A) |
 | Moment of inertia | $J$ | 3.8×10⁻⁶ | kg·m² | Physics-based (rotor geometry) |
 | Damping coefficient | $B$ | 4.5×10⁻⁵ | N·m·s/rad | Physics-based (no-load power loss) |
 
-**Derivation Reference:** [Motor_Parameters.m](Motor_Parameters.m) and [motor_parameters_derivation.md](motor_parameters_derivation.md)
+**Derivation Reference:** [Motor_Parameters.m](Motor_Parameters.m) and [Motor_parameters_derivation.md](Motor_parameters_derivation.md)
 
 ---
 
@@ -70,7 +70,7 @@ Integral term removes steady-state error:
 
 $$K_i = R \times 2\pi \times f_{bw}$$
 
-$$K_i = 5.6 \times 2\pi \times 2000 = 70,372 \, \text{[V/(A·s)]}$$
+$$K_i = 2.8 \times 2\pi \times 2000 = 35{,}186 \, \text{[V/(A·s)]}$$
 
 **Rationale:** $K_p$ cancels $L$; $K_i$ cancels $R$. Result: closed-loop pole at $2\pi f_{bw}$ with zero overshoot.
 
@@ -82,19 +82,22 @@ From the mechanical equation $J \frac{d\omega}{dt} = \tau_e - B\omega$:
 
 $$K_p = J \times 2\pi \times f_{bw}$$
 
-$$K_p = 3.8 \times 10^{-6} \times 2\pi \times 200 = 0.00477 \, [\text{A/(rad/s)}]$$
+$$K_p = 3.8 \times 10^{-6} \times 2\pi \times 200 = 0.00477 \, [\text{N·m·s/rad}]$$
 
 $$K_i = B \times 2\pi \times f_{bw}$$
 
-$$K_i = 4.5 \times 10^{-5} \times 2\pi \times 200 = 0.0565 \, [\text{A/(rad/s)²}]$$
+$$K_i = 4.5 \times 10^{-5} \times 2\pi \times 200 = 0.0565 \, [\text{N·m/rad}]$$
+
+The speed PI outputs a torque request; the controller converts it with $i_{q,ref} = T_{e,ref} / K_t$ (limited to ±1 A).
 
 **Rationale:** Same pole-placement principle. Speed controller sees current loop as fast actuator; can assume proportional response.
 
 ### Cascade Stability
 
 The 10:1 frequency separation ensures:
-- Inner loop (current) settles in ~5 cycles at 20 kHz = 2.5 ms
-- Outer loop (speed) at 2000 Hz sees quasi-steady response from inner loop
+- Inner loop (current, 2 kHz bandwidth) responds with τ = 1/ωbw ≈ 80 µs
+- Outer loop (speed, 200 Hz bandwidth, updated at 2 kHz) sees a quasi-steady inner loop
+- Verified margins: PM 72.1° / GM 10.4 dB (current), PM 71.7° / GM 10.1 dB (speed) — see [session_11_08_2026.md](session_11_08_2026.md)
 - Decoupled design: tune current loop independently, then speed loop
 
 **See also:** [CONTROL_DESIGN_DECISIONS.md](CONTROL_DESIGN_DECISIONS.md#2-why-10-frequency-separation)
@@ -102,6 +105,8 @@ The 10:1 frequency separation ensures:
 ---
 
 ## 3. Extended Kalman Filter (EKF) Observer
+
+*Parallel study — not used in the control loop (the loop takes the rotor angle from the motor model). The SIL study used λm = 0.00611 Wb, before the √3 correction, and will be re-run.*
 
 ### Motivation
 
@@ -154,7 +159,7 @@ $$F = I + A \times T_s$$
 
 ### Discretization (Euler Method)
 
-Sampling time: $T_s = 50$ μs (20 kHz ISR)
+Sampling time: $T_s = 50$ μs (20 kHz control rate)
 
 **Prediction step:**
 $$x_{k+1}^- = x_k + f_c(x_k, u_k) \times T_s$$
@@ -198,7 +203,7 @@ $$i_d^{est} = i_\alpha^{est} \cos(\theta_e^{est}) + i_\beta^{est} \sin(\theta_e^
 
 $$i_q^{est} = -i_\alpha^{est} \sin(\theta_e^{est}) + i_\beta^{est} \cos(\theta_e^{est})$$
 
-These estimated currents feed directly into the FOC current controllers (replacing encoder-based measurements).
+In a sensorless configuration these estimates would feed the FOC current controllers; in this project the EKF runs alongside the loop only.
 
 ---
 
@@ -223,7 +228,7 @@ If we used a **d-q rotating frame** for the EKF:
 The system $\dot{x} = f(x, u)$, $z = Hx$ is locally observable if the **observability rank** equals the state dimension (4).
 
 For the PMSM EKF:
-- Rank test: The set $\{H, \nabla H \times f, \nabla^2 H \times f, ...\}$ spans $\mathbb{R}^4$
+- Rank test (argued, not computed here): the set $\{H, \nabla H \times f, \nabla^2 H \times f, ...\}$ should span $\mathbb{R}^4$ for $\omega_e \neq 0$; at standstill the back-EMF terms vanish and θ is not observable
 - Physical interpretation: Back-EMF terms create coupling between electrical states ($i_\alpha, i_\beta$) and mechanical states ($\omega_e, \theta_e$)
 - Validation: SIL testing shows convergence within 0.2 s post-activation ✅
 
@@ -235,9 +240,10 @@ The complete FOC system is simulated in **Simulink** with:
 - Continuous-time motor model (ideal for validation)
 - Discrete-time controllers (20 kHz current loop, 2 kHz speed loop)
 - EKF observer (discretized, running at 20 kHz)
-- SIL validation: Motor ramp (0→1700 RPM), load transient at t=1.3s, steady-state tracking
+- EKF study: motor ramp 0→1700 RPM, load drop at t = 1.3 s
+- Controller test profile: speed ramp to ~300 RPM, load ramp 0→0.05 Nm, step to 0.02 Nm at t = 1.3 s; plant base rate 1e-6 s
 
-**Model:** [simulation_basic_sil.slx](simulation_basic_sil.slx)  
+**Model:** [simulation_basic.slx](simulation_basic.slx) (plant + `Controllers` subsystem)  
 **Validation results:** [session_10-08-2026.md](session_10-08-2026.md)
 
 ---
@@ -246,9 +252,9 @@ The complete FOC system is simulated in **Simulink** with:
 
 - [Motor_Parameters.m](Motor_Parameters.m) — Electrical & mechanical parameters
 - [CONTROL_DESIGN_DECISIONS.md](CONTROL_DESIGN_DECISIONS.md) — Design rationale for each decision
-- [motor_parameters_derivation.md](motor_parameters_derivation.md) — Detailed physics-based derivation of J, B
+- [Motor_parameters_derivation.md](Motor_parameters_derivation.md) — Estimates of J, B
 - [session_10-08-2026.md](session_10-08-2026.md) — EKF validation plots and results
 
 ---
 
-**Last Updated:** 10-08-2026
+**Last Updated:** 06-10-2026

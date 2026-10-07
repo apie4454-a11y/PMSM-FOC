@@ -3,9 +3,9 @@
  *
  * Code generated for Simulink model 'Controllers'.
  *
- * Model version                  : 1.239
+ * Model version                  : 1.263
  * Simulink Coder version         : 9.8 (R2022b) 13-May-2022
- * C/C++ source code generated on : Tue Aug 25 11:49:06 2026
+ * C/C++ source code generated on : Tue Oct  6 16:37:01 2026
  *
  * Target selection: ert.tlc
  * Embedded hardware selection: ARM Compatible->ARM Cortex-M
@@ -93,13 +93,13 @@ real_T rt_modd_snf(real_T u0, real_T u1)
 /* Model step function */
 void Controllers_step(void)
 {
-  real_T rtb_DeadZone_c;
-  real_T rtb_DeadZone_n;
-  real_T rtb_Integrator_m;
+  real_T rtb_DeadZone_j;
+  real_T rtb_Product2;
   real_T rtb_Product4;
   real_T rtb_Product6;
   real_T rtb_Sin;
-  real_T rtb_Switch_n;
+  real_T rtb_Sum5;
+  real_T rtb_Switch_f;
   real_T rtb_TSamp_i;
   real_T rtb_sqrt3_by_two;
   uint32_T Current_controller_ELAPS_T;
@@ -138,56 +138,6 @@ void Controllers_step(void)
   Controllers_DW.Current_controller_PREV_T = Controllers_M->Timing.clockTick0;
   Controllers_DW.Current_controller_RESET_ELAPS_ = false;
 
-  /* Gain: '<S38>/Integral Gain' incorporates:
-   *  Constant: '<S2>/id_ref'
-   *  Inport: '<Root>/id_motor'
-   *  Sum: '<S2>/Sum'
-   */
-  rtb_DeadZone_n = (0.0 - Controllers_U.id_motor) * 70371.67544041136;
-
-  /* Sum: '<S50>/Sum' incorporates:
-   *  Constant: '<S2>/id_ref'
-   *  DiscreteIntegrator: '<S41>/Integrator'
-   *  Gain: '<S46>/Proportional Gain'
-   *  Inport: '<Root>/id_motor'
-   *  Sum: '<S2>/Sum'
-   */
-  rtb_Integrator_m = (0.0 - Controllers_U.id_motor) * 25.132741228718345 +
-    Controllers_DW.Integrator_DSTATE_o;
-
-  /* DeadZone: '<S34>/DeadZone' */
-  rtb_DeadZone_c = 0.0;
-
-  /* Switch: '<S32>/Switch2' incorporates:
-   *  Constant: '<S32>/Clamping_zero'
-   *  Constant: '<S32>/Constant3'
-   *  Constant: '<S32>/Constant4'
-   *  RelationalOperator: '<S32>/fix for DT propagation issue1'
-   */
-  if (rtb_DeadZone_n > 0.0) {
-    tmp = 1;
-  } else {
-    tmp = -1;
-  }
-
-  /* Switch: '<S32>/Switch' incorporates:
-   *  Constant: '<S32>/Clamping_zero'
-   *  Constant: '<S32>/Constant1'
-   *  DeadZone: '<S34>/DeadZone'
-   *  Logic: '<S32>/AND3'
-   *  RelationalOperator: '<S32>/Equal1'
-   *  RelationalOperator: '<S32>/Relational Operator'
-   *  Switch: '<S32>/Switch1'
-   *  Switch: '<S32>/Switch2'
-   */
-  if ((rtb_DeadZone_c != 0.0) && (tmp == -1)) {
-    rtb_DeadZone_c = 0.0;
-  } else {
-    rtb_DeadZone_c = rtb_DeadZone_n;
-  }
-
-  /* End of Switch: '<S32>/Switch' */
-
   /* SampleTimeMath: '<S5>/TSamp' incorporates:
    *  Constant: '<S2>/Constant3'
    *  Inport: '<Root>/theta_mech'
@@ -210,86 +160,136 @@ void Controllers_step(void)
    *
    *  Store in Global RAM
    */
-  rtb_Switch_n = rtb_TSamp_i - Controllers_DW.UD_DSTATE_k;
+  rtb_Switch_f = rtb_TSamp_i - Controllers_DW.UD_DSTATE_c;
 
-  /* Sum: '<S2>/Sum2' incorporates:
+  /* Product: '<S2>/Product2' incorporates:
    *  Gain: '<S2>/Gain8'
    *  Inport: '<Root>/iq_motor'
-   *  Product: '<S2>/Product2'
    */
-  rtb_Integrator_m -= 0.002 * rtb_Switch_n * Controllers_U.iq_motor;
-
-  /* Saturate: '<S2>/Saturation' */
-  if (rtb_Integrator_m > 29.5) {
-    /* Saturate: '<S2>/Saturation' */
-    rtb_Integrator_m = 29.5;
-  } else if (rtb_Integrator_m < -29.5) {
-    /* Saturate: '<S2>/Saturation' */
-    rtb_Integrator_m = -29.5;
-  }
-
-  /* End of Saturate: '<S2>/Saturation' */
+  rtb_Product2 = 0.002 * rtb_Switch_f * Controllers_U.iq_motor;
 
   /* Product: '<S2>/Product4' incorporates:
    *  Gain: '<S2>/Gain11'
    *  Inport: '<Root>/id_motor'
    */
-  rtb_Product4 = 0.002 * rtb_Switch_n * Controllers_U.id_motor;
+  rtb_Product4 = 0.002 * rtb_Switch_f * Controllers_U.id_motor;
 
   /* Product: '<S2>/Product6' */
-  rtb_Product6 = rtb_Switch_n * Controllers_ConstB.max_flux;
+  rtb_Product6 = rtb_Switch_f * Controllers_ConstB.max_flux;
+
+  /* Gain: '<S46>/Proportional Gain' incorporates:
+   *  Constant: '<S2>/id_ref'
+   *  Inport: '<Root>/id_motor'
+   *  Sum: '<S2>/Sum'
+   */
+  rtb_DeadZone_j = (0.0 - Controllers_U.id_motor) * 25.132741228718345;
+
+  /* Sum: '<S51>/Sum Fdbk' */
+  rtb_Sum5 = rtb_DeadZone_j + Controllers_DW.Integrator_DSTATE_l;
+
+  /* DeadZone: '<S34>/DeadZone' */
+  if (rtb_Sum5 >= (rtMinusInf)) {
+    rtb_Sum5 = 0.0;
+  }
+
+  /* End of DeadZone: '<S34>/DeadZone' */
+
+  /* Gain: '<S38>/Integral Gain' incorporates:
+   *  Constant: '<S2>/id_ref'
+   *  Inport: '<Root>/id_motor'
+   *  Sum: '<S2>/Sum'
+   */
+  rtb_Switch_f = (0.0 - Controllers_U.id_motor) * 35185.83772020568;
+
+  /* Switch: '<S32>/Switch2' incorporates:
+   *  Constant: '<S32>/Clamping_zero'
+   *  Constant: '<S32>/Constant3'
+   *  Constant: '<S32>/Constant4'
+   *  RelationalOperator: '<S32>/fix for DT propagation issue1'
+   */
+  if (rtb_Switch_f > 0.0) {
+    tmp = 1;
+  } else {
+    tmp = -1;
+  }
+
+  /* Switch: '<S32>/Switch' incorporates:
+   *  Constant: '<S32>/Clamping_zero'
+   *  Constant: '<S32>/Constant1'
+   *  Logic: '<S32>/AND3'
+   *  RelationalOperator: '<S32>/Equal1'
+   *  RelationalOperator: '<S32>/Relational Operator'
+   *  Switch: '<S32>/Switch1'
+   *  Switch: '<S32>/Switch2'
+   */
+  if ((rtb_Sum5 != 0.0) && (tmp == -1)) {
+    rtb_Switch_f = 0.0;
+  }
+
+  /* DiscreteIntegrator: '<S41>/Integrator' incorporates:
+   *  Constant: '<S2>/Constant'
+   *  Product: '<S54>/Uintegral*Ts Prod Out'
+   *  Switch: '<S32>/Switch'
+   */
+  Controllers_DW.Integrator_DSTATE_l += rtb_Switch_f * 5.0E-5;
+
+  /* DiscreteIntegrator: '<S41>/Integrator' */
+  if (Controllers_DW.Integrator_DSTATE_l >= 18.0) {
+    /* DiscreteIntegrator: '<S41>/Integrator' */
+    Controllers_DW.Integrator_DSTATE_l = 18.0;
+  } else if (Controllers_DW.Integrator_DSTATE_l <= -18.0) {
+    /* DiscreteIntegrator: '<S41>/Integrator' */
+    Controllers_DW.Integrator_DSTATE_l = -18.0;
+  }
+
+  /* Sum: '<S2>/Sum2' incorporates:
+   *  Sum: '<S50>/Sum'
+   */
+  rtb_Switch_f = (rtb_DeadZone_j + Controllers_DW.Integrator_DSTATE_l) -
+    rtb_Product2;
+
+  /* Saturate: '<S2>/Saturation' */
+  if (rtb_Switch_f > 18.0) {
+    /* Saturate: '<S2>/Saturation' */
+    rtb_Switch_f = 18.0;
+  } else if (rtb_Switch_f < -18.0) {
+    /* Saturate: '<S2>/Saturation' */
+    rtb_Switch_f = -18.0;
+  }
+
+  /* End of Saturate: '<S2>/Saturation' */
+
+  /* Product: '<S2>/Divide' */
+  rtb_DeadZone_j = Controllers_B.RateTransition / Controllers_ConstB.Product1;
+
+  /* Saturate: '<S2>/limited_to_+-1' */
+  if (rtb_DeadZone_j > 1.0) {
+    rtb_DeadZone_j = 1.0;
+  } else if (rtb_DeadZone_j < -1.0) {
+    rtb_DeadZone_j = -1.0;
+  }
 
   /* Sum: '<S2>/Sum1' incorporates:
    *  Inport: '<Root>/iq_motor'
-   *  Product: '<S2>/Divide'
+   *  Saturate: '<S2>/limited_to_+-1'
    */
-  rtb_Switch_n = Controllers_B.RateTransition / Controllers_ConstB.Product1 -
-    Controllers_U.iq_motor;
+  rtb_Product2 = rtb_DeadZone_j - Controllers_U.iq_motor;
 
-  /* Sum: '<S100>/Sum' incorporates:
-   *  DiscreteIntegrator: '<S91>/Integrator'
-   *  Gain: '<S96>/Proportional Gain'
-   */
-  rtb_DeadZone_n = 25.132741228718345 * rtb_Switch_n +
-    Controllers_DW.Integrator_DSTATE_n;
+  /* Gain: '<S96>/Proportional Gain' */
+  rtb_Sum5 = 25.132741228718345 * rtb_Product2;
 
-  /* Sum: '<S2>/Sum5' */
-  rtb_Product4 = (rtb_DeadZone_n + rtb_Product4) + rtb_Product6;
-
-  /* Saturate: '<S2>/limited_to_+-29.5' */
-  if (rtb_Product4 > 29.5) {
-    /* Saturate: '<S2>/limited_to_+-29.5' */
-    rtb_Product4 = 29.5;
-  } else if (rtb_Product4 < -29.5) {
-    /* Saturate: '<S2>/limited_to_+-29.5' */
-    rtb_Product4 = -29.5;
-  }
-
-  /* End of Saturate: '<S2>/limited_to_+-29.5' */
+  /* Sum: '<S101>/Sum Fdbk' */
+  rtb_DeadZone_j = rtb_Sum5 + Controllers_DW.Integrator_DSTATE_e;
 
   /* DeadZone: '<S84>/DeadZone' */
-  if (rtb_DeadZone_n >= (rtMinusInf)) {
-    rtb_DeadZone_n = 0.0;
+  if (rtb_DeadZone_j >= (rtMinusInf)) {
+    rtb_DeadZone_j = 0.0;
   }
 
   /* End of DeadZone: '<S84>/DeadZone' */
 
   /* Gain: '<S88>/Integral Gain' */
-  rtb_Switch_n *= 70371.67544041136;
-
-  /* Update for DiscreteIntegrator: '<S41>/Integrator' incorporates:
-   *  Constant: '<S2>/Constant'
-   *  Product: '<S54>/Uintegral*Ts Prod Out'
-   */
-  Controllers_DW.Integrator_DSTATE_o += rtb_DeadZone_c * 5.0E-5;
-
-  /* Update for UnitDelay: '<S5>/UD'
-   *
-   * Block description for '<S5>/UD':
-   *
-   *  Store in Global RAM
-   */
-  Controllers_DW.UD_DSTATE_k = rtb_TSamp_i;
+  rtb_Product2 *= 35185.83772020568;
 
   /* Switch: '<S82>/Switch2' incorporates:
    *  Constant: '<S82>/Clamping_zero'
@@ -297,7 +297,7 @@ void Controllers_step(void)
    *  Constant: '<S82>/Constant4'
    *  RelationalOperator: '<S82>/fix for DT propagation issue1'
    */
-  if (rtb_Switch_n > 0.0) {
+  if (rtb_Product2 > 0.0) {
     tmp = 1;
   } else {
     tmp = -1;
@@ -312,23 +312,51 @@ void Controllers_step(void)
    *  Switch: '<S82>/Switch1'
    *  Switch: '<S82>/Switch2'
    */
-  if ((rtb_DeadZone_n != 0.0) && (tmp == -1)) {
-    rtb_Switch_n = 0.0;
+  if ((rtb_DeadZone_j != 0.0) && (tmp == -1)) {
+    rtb_Product2 = 0.0;
   }
 
-  /* Update for DiscreteIntegrator: '<S91>/Integrator' incorporates:
+  /* DiscreteIntegrator: '<S91>/Integrator' incorporates:
    *  Constant: '<S2>/Constant2'
    *  Product: '<S104>/Uintegral*Ts Prod Out'
    *  Switch: '<S82>/Switch'
    */
-  Controllers_DW.Integrator_DSTATE_n += rtb_Switch_n * 5.0E-5;
-  if (Controllers_DW.Integrator_DSTATE_n >= 29.5) {
-    Controllers_DW.Integrator_DSTATE_n = 29.5;
-  } else if (Controllers_DW.Integrator_DSTATE_n <= -29.5) {
-    Controllers_DW.Integrator_DSTATE_n = -29.5;
+  Controllers_DW.Integrator_DSTATE_e += rtb_Product2 * 5.0E-5;
+
+  /* DiscreteIntegrator: '<S91>/Integrator' */
+  if (Controllers_DW.Integrator_DSTATE_e >= 18.0) {
+    /* DiscreteIntegrator: '<S91>/Integrator' */
+    Controllers_DW.Integrator_DSTATE_e = 18.0;
+  } else if (Controllers_DW.Integrator_DSTATE_e <= -18.0) {
+    /* DiscreteIntegrator: '<S91>/Integrator' */
+    Controllers_DW.Integrator_DSTATE_e = -18.0;
   }
 
-  /* End of Update for DiscreteIntegrator: '<S91>/Integrator' */
+  /* Sum: '<S2>/Sum5' incorporates:
+   *  Sum: '<S100>/Sum'
+   */
+  rtb_Product4 = ((rtb_Sum5 + Controllers_DW.Integrator_DSTATE_e) + rtb_Product4)
+    + rtb_Product6;
+
+  /* Saturate: '<S2>/limited_to_+-18' */
+  if (rtb_Product4 > 18.0) {
+    /* Saturate: '<S2>/limited_to_+-18' */
+    rtb_Product4 = 18.0;
+  } else if (rtb_Product4 < -18.0) {
+    /* Saturate: '<S2>/limited_to_+-18' */
+    rtb_Product4 = -18.0;
+  }
+
+  /* End of Saturate: '<S2>/limited_to_+-18' */
+
+  /* Update for UnitDelay: '<S5>/UD'
+   *
+   * Block description for '<S5>/UD':
+   *
+   *  Store in Global RAM
+   */
+  Controllers_DW.UD_DSTATE_c = rtb_TSamp_i;
+
   /* End of Outputs for S-Function (fcgen): '<S1>/Function-Call Generator' */
 
   /* Trigonometry: '<S4>/Sin' */
@@ -338,19 +366,18 @@ void Controllers_step(void)
    *  Product: '<S4>/Product'
    *  Product: '<S4>/Product5'
    */
-  Controllers_Y.Va = rtb_Integrator_m * rtb_sqrt3_by_two - rtb_Product4 *
-    rtb_Sin;
+  Controllers_Y.Va = rtb_Switch_f * rtb_sqrt3_by_two - rtb_Product4 * rtb_Sin;
 
   /* Gain: '<S166>/one_by_two' */
-  rtb_DeadZone_n = 0.5 * Controllers_Y.Va;
+  rtb_TSamp_i = 0.5 * Controllers_Y.Va;
 
   /* Gain: '<S166>/sqrt3_by_two' incorporates:
    *  Product: '<S4>/Product7'
    *  Product: '<S4>/Product8'
    *  Sum: '<S4>/Minus1'
    */
-  rtb_sqrt3_by_two = (rtb_Integrator_m * rtb_Sin + rtb_Product4 *
-                      rtb_sqrt3_by_two) * 0.8660254037844386;
+  rtb_sqrt3_by_two = (rtb_Switch_f * rtb_Sin + rtb_Product4 * rtb_sqrt3_by_two) *
+    0.8660254037844386;
   if (Controllers_M->Timing.TaskCounters.TID[1] == 0) {
     int8_T tmp_0;
 
@@ -373,12 +400,8 @@ void Controllers_step(void)
      * About '<S108>/TSamp':
      *  y = u * K where K = 1 / ( w * Ts )
      */
-    /* Prevent divide-by-zero on step 1 */
-    real_T elaps_time = (real_T)Current_controller_ELAPS_T * 0.0005;
-    if (elaps_time <= 0.0) {
-        elaps_time = 0.0005;
-    }
-    rtb_Sin = Controllers_U.theta_mech / elaps_time;
+    rtb_Sin = Controllers_U.theta_mech / ((real_T)Current_controller_ELAPS_T
+      * 0.0005);
 
     /* Gain: '<S3>/rpm_to_rad//s' incorporates:
      *  Gain: '<S3>/rad//s to rpm2'
@@ -395,49 +418,40 @@ void Controllers_step(void)
      *
      *  Store in Global RAM
      */
-    rtb_Integrator_m = (Controllers_U.rpm_ramp - (rtb_Sin -
-      Controllers_DW.UD_DSTATE) * 9.5492965855137211) * 0.10471975511965977;
+    rtb_Switch_f = (Controllers_U.rpm_ramp - (rtb_Sin - Controllers_DW.UD_DSTATE)
+                    * 9.5492965855137211) * 0.10471975511965977;
 
     /* Sum: '<S158>/Sum' incorporates:
      *  DiscreteIntegrator: '<S149>/Integrator'
      *  Gain: '<S154>/Proportional Gain'
      */
-    rtb_DeadZone_c = 0.0047752208334564854 * rtb_Integrator_m +
+    rtb_Product4 = 0.0047752208334564854 * rtb_Switch_f +
       Controllers_DW.Integrator_DSTATE;
 
     /* Saturate: '<S156>/Saturation' incorporates:
      *  DeadZone: '<S142>/DeadZone'
      */
-    if (rtb_DeadZone_c > 0.1) {
-      /* Update for RateTransition: '<S1>/Rate Transition' incorporates:
-       *  Saturate: '<S3>/requested_torque_limited_to_0.1'
-       */
-      Controllers_DW.RateTransition_Buffer0 = 0.1;
-      rtb_DeadZone_c -= 0.1;
+    if (rtb_Product4 > 0.1) {
+      rtb_Product6 = 0.1;
+      rtb_Product4 -= 0.1;
     } else {
-      if (rtb_DeadZone_c < -0.05) {
-        /* Update for RateTransition: '<S1>/Rate Transition' incorporates:
-         *  Saturate: '<S3>/requested_torque_limited_to_0.1'
-         */
-        Controllers_DW.RateTransition_Buffer0 = -0.05;
+      if (rtb_Product4 < -0.05) {
+        rtb_Product6 = -0.05;
       } else {
-        /* Update for RateTransition: '<S1>/Rate Transition' incorporates:
-         *  Saturate: '<S3>/requested_torque_limited_to_0.1'
-         */
-        Controllers_DW.RateTransition_Buffer0 = rtb_DeadZone_c;
+        rtb_Product6 = rtb_Product4;
       }
 
-      if (rtb_DeadZone_c >= -0.05) {
-        rtb_DeadZone_c = 0.0;
+      if (rtb_Product4 >= -0.05) {
+        rtb_Product4 = 0.0;
       } else {
-        rtb_DeadZone_c -= -0.05;
+        rtb_Product4 -= -0.05;
       }
     }
 
     /* End of Saturate: '<S156>/Saturation' */
 
     /* Gain: '<S146>/Integral Gain' */
-    rtb_Integrator_m *= 0.056548667764616284;
+    rtb_Switch_f *= 0.056548667764616284;
 
     /* Update for UnitDelay: '<S108>/UD'
      *
@@ -453,7 +467,7 @@ void Controllers_step(void)
      *  Constant: '<S140>/Constant2'
      *  RelationalOperator: '<S140>/fix for DT propagation issue'
      */
-    if (rtb_DeadZone_c > 0.0) {
+    if (rtb_Product4 > 0.0) {
       tmp = 1;
     } else {
       tmp = -1;
@@ -465,7 +479,7 @@ void Controllers_step(void)
      *  Constant: '<S140>/Constant4'
      *  RelationalOperator: '<S140>/fix for DT propagation issue1'
      */
-    if (rtb_Integrator_m > 0.0) {
+    if (rtb_Switch_f > 0.0) {
       tmp_0 = 1;
     } else {
       tmp_0 = -1;
@@ -480,8 +494,8 @@ void Controllers_step(void)
      *  Switch: '<S140>/Switch1'
      *  Switch: '<S140>/Switch2'
      */
-    if ((rtb_DeadZone_c != 0.0) && (tmp == tmp_0)) {
-      rtb_Integrator_m = 0.0;
+    if ((rtb_Product4 != 0.0) && (tmp == tmp_0)) {
+      rtb_Switch_f = 0.0;
     }
 
     /* Update for DiscreteIntegrator: '<S149>/Integrator' incorporates:
@@ -489,7 +503,7 @@ void Controllers_step(void)
      *  Product: '<S162>/Uintegral*Ts Prod Out'
      *  Switch: '<S140>/Switch'
      */
-    Controllers_DW.Integrator_DSTATE += rtb_Integrator_m * 0.0005;
+    Controllers_DW.Integrator_DSTATE += rtb_Switch_f * 0.0005;
     if (Controllers_DW.Integrator_DSTATE >= 0.1) {
       Controllers_DW.Integrator_DSTATE = 0.1;
     } else if (Controllers_DW.Integrator_DSTATE <= 0.0) {
@@ -497,18 +511,29 @@ void Controllers_step(void)
     }
 
     /* End of Update for DiscreteIntegrator: '<S149>/Integrator' */
+
+    /* Saturate: '<S3>/requested_torque_limited_to_0.0586' */
+    if (rtb_Product6 > 0.0586) {
+      /* Update for RateTransition: '<S1>/Rate Transition' */
+      Controllers_DW.RateTransition_Buffer0 = 0.0586;
+    } else {
+      /* Update for RateTransition: '<S1>/Rate Transition' */
+      Controllers_DW.RateTransition_Buffer0 = rtb_Product6;
+    }
+
+    /* End of Saturate: '<S3>/requested_torque_limited_to_0.0586' */
     /* End of Outputs for S-Function (fcgen): '<S1>/Function-Call Generator1' */
   }
 
   /* Outport: '<Root>/Vb' incorporates:
    *  Sum: '<S166>/add_b'
    */
-  Controllers_Y.Vb = rtb_sqrt3_by_two - rtb_DeadZone_n;
+  Controllers_Y.Vb = rtb_sqrt3_by_two - rtb_TSamp_i;
 
   /* Outport: '<Root>/Vc' incorporates:
    *  Sum: '<S166>/add_c'
    */
-  Controllers_Y.Vc = (0.0 - rtb_DeadZone_n) - rtb_sqrt3_by_two;
+  Controllers_Y.Vc = (0.0 - rtb_TSamp_i) - rtb_sqrt3_by_two;
 
   /* End of Outputs for SubSystem: '<Root>/Controllers' */
 

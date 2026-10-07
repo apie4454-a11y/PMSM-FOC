@@ -3,9 +3,9 @@
  *
  * Code generated for Simulink model 'Controllers'.
  *
- * Model version                  : 1.239
+ * Model version                  : 1.263
  * Simulink Coder version         : 9.8 (R2022b) 13-May-2022
- * C/C++ source code generated on : Tue Aug 25 11:49:06 2026
+ * C/C++ source code generated on : Tue Oct  6 16:37:01 2026
  *
  * Target selection: ert.tlc
  * Embedded hardware selection: ARM Compatible->ARM Cortex-M

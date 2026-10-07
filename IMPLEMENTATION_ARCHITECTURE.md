@@ -2,6 +2,8 @@
 
 **Purpose:** Document how FOC algorithm design (Simulink) translates to embedded C code (XMC4700). Shows parameter flow, block mappings, timing architecture, and anti-windup implementation.
 
+> **Scope note (06-10-2026):** the C code quoted here is the **April hand-written firmware** (`XMC4700/foc_controller.c`), which ran with a motor model on the XMC. Its constants are outdated (see section 1). The current controller is the **Embedded Coder output `Controllers.c`**, verified in SIL and in PIL via `XMC4700/24_08_2026/24_08_2026_PIL_IN_XMC/main.c` — see [session_24-08-2026.md](session_24-08-2026.md). Neither has driven the real motor yet.
+
 ---
 
 ## Overview: MIL → SIL → Code Pipeline
@@ -13,7 +15,7 @@ Motor_Parameters.m (Physics-based gains & constants)
          ↓
   foc_controller.c (XMC4700 embedded C implementation)
          ↓
-  Hardware PWM @ 20 kHz (actual motor control)
+  Hardware PWM @ 20 kHz (planned; not yet connected to the motor)
 ```
 
 ---
@@ -24,9 +26,9 @@ Motor_Parameters.m (Physics-based gains & constants)
 
 **MATLAB Definition:**
 ```matlab
-motor.R_phase = 5.6;               % Phase resistance [Ω]
-motor.L_phase = 0.002;             % Phase inductance [H]
-motor.lambda_f = 0.00611;          % Flux linkage [Wb]
+motor.R_phase = 2.8;               % Phase resistance [Ω] (datasheet 5.6 Ω is line-to-line)
+motor.L_phase = 0.002;             % Phase inductance [H] (assumed)
+motor.lambda_f = Ke_total / (sqrt(3)*pp);  % = 0.00355 Wb
 motor.pp = 11;                     % Pole pairs
 motor.J_calc = 3.8e-6;             % Inertia [kg·m²]
 motor.B_calc = 4.5e-5;             % Damping [N·m·s/rad]
@@ -37,7 +39,10 @@ motor.B_calc = 4.5e-5;             % Damping [N·m·s/rad]
 - Current PI gains: Computed from `L × 2π × f_bw` (bandwidth formula)
 - Speed PI gains: Computed from `J × 2π × f_bw` and `B × 2π × f_bw`
 
-**Firmware Implementation (foc_controller.c):**
+**Firmware Implementation (foc_controller.c, April — outdated values):**
+
+> These #defines are quoted as they stand in the April firmware and are **wrong** for the current design: R_DQ and L_DQ should be the per-phase 2.8 Ω and 2 mH (no 3/2 scaling), the flux linkage 0.00355 Wb, the current gains Kp = 25.13 / Ki = 35,186, and **KP_SPEED = 0.004775 (0.4763 is 100× too large)**.
+
 ```c
 // Motor Parameters (locked from motor_constants.md)
 #define MOTOR_R_DQ          8.4f     // d-q equivalent resistance [Ω]
@@ -95,6 +100,7 @@ AlphaBeta clarke_transform(float ia, float ib, float ic) {
 ```c
 AlphaBeta i_ab = clarke_transform(i_a, i_b, 0.0f);
 ```
+> **Bug in the April firmware:** passing `i_c = 0` gives wrong α/β values. With two measured phases use `i_c = -(i_a + i_b)`.
 
 ---
 
@@ -137,10 +143,10 @@ DQ_Currents i_dq = park_transform(i_ab, theta_e);
 - Output saturation: `[-VMAX, +VMAX]`
 
 **Simulink PI Block Settings:**
-- Kp = 37.7, Ki = 105558
+- Kp = 25.13, Ki = 35,186 (R = 2.8 Ω, L = 2 mH, 2 kHz bandwidth)
 - Discrete: Sample time = 50 µs (20 kHz)
-- Anti-windup action: Clipped integrator
-- Output limits: ±29.5 V (half of 59V supply)
+- Anti-windup action: Clamping
+- Output limits: ±18 V (half of the 36 V supply)
 
 **Firmware Implementation (foc_controller.c, lines 173–195):**
 ```c
@@ -183,25 +189,14 @@ float v_q = PI_Update(&foc.current.iq, foc.motor.iq_ref - i_dq.q, dt);
 1. Error fed into integrator: `integral += ki × error × dt`
 2. **Integrator clamped BEFORE being added to output:** `clamp(integral, -limit, +limit)`
 3. If saturation would occur, integrator stops accumulating
-4. Result: No overshoot on load step or setpoint changes
+4. Result: no integrator wind-up, so recovery after saturation is fast (load steps still cause some overshoot: ~54 RPM on the 0.03 Nm load drop in SIL)
 
-**Alpitronic Connection:**
-This is **exactly** what Alpitronic asked about: "How do you prevent PI integrator windup?"
-- **Answer:** Integral state clamping in firmware (line 189)
-- **Validation:** No oscillations in SIL step response; smooth load transient handling (see session_10-08-2026.md)
 
 ---
 
 ### Block 4: Voltage Saturation (Voltage Circle)
 
-**Simulink Block:** Saturation block with nonlinear vector constraint
-- Input: `vd`, `vq` (voltages in d-q frame)
-- Output: Scaled `vd_sat`, `vq_sat`
-- Constraint: $\sqrt{v_d^2 + v_q^2} \leq V_{MAX}$
-
-**Simulink Implementation:**
-- Custom Simulink function block or lookup table
-- Applied AFTER PI outputs, BEFORE inverse Park transform
+**Simulink Implementation (current model):** per-axis Saturation blocks, vd and vq each limited to ±18 V (Vdc/2), applied after the PI outputs and feed-forward, before inverse Park. A magnitude limit $\sqrt{v_d^2 + v_q^2} \leq V_{MAX}$ (as in the April firmware below) is the planned improvement.
 
 **Firmware Implementation (foc_controller.c, lines 232–243):**
 ```c
@@ -228,7 +223,7 @@ v_dq = saturate_voltage_circle(v_dq);
 
 **Why This Matters:**
 - Prevents over-modulation (PWM duty cycle > 100%)
-- Maintains voltage vector magnitude within supply limit (59V / 2)
+- Maintains voltage vector magnitude within supply limit (36 V / 2)
 - Ensures stable closed-loop response (no voltage clipping surprises)
 
 ---
@@ -311,16 +306,16 @@ PWM_Duties pwm_duty = sine_triangle_modulation(v_ab, theta_e);
 |------|------|--------|-----------|-----------|
 | **PWM/Current** | 20 kHz | 50 µs | 1× | Electrical response (L/R ≈ 0.36 ms time constant) |
 | **Speed** | 2 kHz | 500 µs | 10× | Mechanical response (inertia-limited; slower than current loop) |
-| **Encoder** | 1 MHz | 1 µs | Sampled continuously, but angle read at 20 kHz | Hardware CCU4 capture for precision timing |
+| **Encoder** | 1 MHz | 1 µs | Capture brought up in April firmware; not used by the current loop | Hardware CCU4 capture |
 
 **Cascade Separation (10:1):**
-- Current loop at 20 kHz settles in ~5 cycles = 2.5 ms
+- Current loop (2 kHz bandwidth) responds with τ ≈ 80 µs
 - Speed loop at 2 kHz sees quasi-steady response
 - Decoupled design: tune current loop first (fast), then speed loop (slow)
 
 ### 20 kHz Current Control ISR
 
-**Called:** Every PWM period (50 µs) via CCU4 interrupt
+**Called:** Every PWM period (50 µs) via the CCU8 PWM interrupt
 
 **Execution order** (lines 317–336 in foc_controller.c):
 ```
@@ -332,7 +327,7 @@ PWM_Duties pwm_duty = sine_triangle_modulation(v_ab, theta_e);
 6. PWM Modulation           └─ ~10 µs sin/cos lookup
 ```
 
-**Total ISR latency:** < 20 µs (well within 50 µs budget)
+**Total ISR latency:** estimated < 20 µs (not measured; to be measured on hardware)
 
 ### 2 kHz Speed Control Loop
 
@@ -346,14 +341,15 @@ void FOC_SpeedControl_2kHz(float speed_measured) {
     float speed_error = foc.motor.speed_ref - speed_measured;
     float iq_ref_new = PI_Update(&foc.speed.speed, speed_error, dt);
     
-    foc.motor.iq_ref = clamp(iq_ref_new, 0.0f, MOTOR_I_RATED);
+    foc.motor.iq_ref = clamp(iq_ref_new, 0.0f, MOTOR_I_RATED);  // NOTE: lower bound 0 allows no braking; current model uses ±1 A
     foc.motor.id_ref = 0.0f;  // MTPA for non-salient motor
 }
 ```
 
 **Speed gains** (line 56–58):
-- `Kp = 0.4763` [A/(rad/s)] = J × 2π × f_bw
-- `Ki = 0.0565` [A/(rad/s)²] = B × 2π × f_bw
+- `Kp = 0.004775` [N·m·s/rad] = J × 2π × f_bw (the April file has 0.4763, 100× too large)
+- `Ki = 0.0565` [N·m/rad] = B × 2π × f_bw
+- The current model's speed PI outputs a torque request (±0.0586 Nm); iq_ref = Te / Kt, limited to ±1 A
 
 ---
 
@@ -383,7 +379,7 @@ void FOC_SpeedControl_2kHz(float speed_measured) {
    7. Sine-Triangle PWM Modulation
       v_α, v_β → duty_u, duty_v, duty_w
           ↓
-   8. Update PWM Registers (CCU40)
+   8. Update PWM Registers (CCU8)
           ↓
    ┌─────────────────────────────────────────────────────────┐
    │           Motor (Electrical + Mechanical)               │
@@ -416,12 +412,12 @@ pi->integral += pi->ki * error * dt;  // Euler step
 float output = pi->kp * error + pi->integral;  // PI output
 ```
 
-**Validation:** SIL model matches firmware response within 1% error
+**Validation:** SIL (generated `Controllers.c`) matches MIL; the April hand-written firmware was not compared numerically with the model.
 
 ### SIL Validation Results
 
 **Session 16-04-2026: Initial MIL → SIL Transition**
-- Ramp test (0→1700 RPM with load disturbance): Speed loop responds smoothly
+- Ramp test (0→1700 RPM with load disturbance, April parameters): Speed loop responds smoothly
 - Load dip test (sudden torque reduction): Anti-windup prevents overshoot
 - Disturbance rejection: Error settles within 200 ms
 
@@ -437,7 +433,7 @@ See: [session_17-04-2026.md](session_17-04-2026.md#sil-oscillation-investigation
 **Session 18-04-2026: Final Validation**
 - Applied KP correction for speed loop (0.0477 → 0.0566)
 - Final test results: Clean first-order exponential response, no oscillations
-- Decimation + corrected gain: Production-ready validation
+- Decimation + corrected gain: simulation behaviour as designed (motor model only, not hardware)
 
 See: [session_18-04-2026.md](session_18-04-2026.md#test-results) for final validation plots
 
@@ -458,7 +454,7 @@ See: [session_18-04-2026.md](session_18-04-2026.md#test-results) for final valid
 1. Load step → large error
 2. PI integrates, but output is clamped at ±VMAX
 3. Integrator stops accumulating when saturation reached
-4. No overshoot; clean response
+4. No wind-up; overshoot comes only from the loop dynamics, not from a saturated integrator
 
 **Code (line 189 in foc_controller.c):**
 ```c
@@ -482,7 +478,7 @@ Result: Stable PWM modulation even under heavy transients
 
 ## 7. Simulink Model Location
 
-**File:** [simulation_basic_sil.slx](../simulation_basic_sil.slx)
+**File:** [simulation_basic.slx](simulation_basic.slx) (current main model; [simulation_basic_sil.slx](simulation_basic_sil.slx) is the April SIL model)
 
 **Key Subsystems:**
 - `FOC_Controller_dq` — d-q current control (PI blocks, saturation)
@@ -491,15 +487,15 @@ Result: Stable PWM modulation even under heavy transients
 - `PWM_Modulation` — Sine-triangle modulation (SIL)
 
 **Block Configuration:**
-- Solver: Fixed-step (discrete), Ts = 50 µs
-- All discrete blocks: Sample time = 50 µs or 500 µs (decimated)
+- Solver: Fixed-step, base rate 1e-6 s
+- Controller blocks: 50 µs (current) or 500 µs (speed), function-call triggered
 - Motor model: Continuous (for MIL validation)
 
 ---
 
 ## 8. Firmware Location
 
-**File:** [foc_controller.c](../XMC4700/foc_controller.c)
+**File:** [foc_controller.c](XMC4700/foc_controller.c) (April, outdated constants) · current: [PIL_IN_XMC](XMC4700/24_08_2026/24_08_2026_PIL_IN_XMC/)
 
 **Entry Points:**
 - `FOC_CurrentControl_20kHz()` — Called every PWM period (line 317)
@@ -516,18 +512,18 @@ Result: Stable PWM modulation even under heavy transients
 | **Clarke Transform** | Subsystem block | `clarke_transform()` function | Identical math; 2/3 scaling |
 | **Park Transform** | Subsystem block | `park_transform()` function | Rotation matrix; magnitude-preserving |
 | **PI Control** | `PID Controller` block | `PI_Update()` function | Integral clamping for anti-windup |
-| **Voltage Saturation** | `Saturation` block (2D) | `saturate_voltage_circle()` | Ellipse constraint |
+| **Voltage Saturation** | Per-axis `Saturation` (±18 V) | `saturate_voltage_circle()` | Firmware uses the magnitude limit |
 | **PWM Modulation** | Custom function | `sine_triangle_modulation()` | Sine-triangle comparison @ 20 kHz |
 | **Anti-Windup** | Built-in PID block option | Explicit clamping (line 189) | Prevents integrator windup on saturation |
 | **Sampling Rates** | 50 µs (current), 500 µs (speed) | Same; 20 kHz ISR, 2 kHz decimation | Cascade with 10:1 separation |
 
 ---
 
-**Last Updated:** 10-08-2026
+**Last Updated:** 06-10-2026
 
 **Cross-References:**
 - [MATHEMATICAL_FOUNDATION.md](MATHEMATICAL_FOUNDATION.md) — Equations & gain derivation
 - [CONTROL_DESIGN_DECISIONS.md](CONTROL_DESIGN_DECISIONS.md) — Why these choices?
-- [Motor_Parameters.m](../Motor_Parameters.m) — Parameter source
-- [simulation_basic_sil.slx](../simulation_basic_sil.slx) — Simulink model
-- [session_10-08-2026.md](../session_10-08-2026.md) — SIL validation results
+- [Motor_Parameters.m](Motor_Parameters.m) — Parameter source
+- [simulation_basic.slx](simulation_basic.slx) — Simulink model
+- [session_24-08-2026.md](session_24-08-2026.md) — SIL/PIL results

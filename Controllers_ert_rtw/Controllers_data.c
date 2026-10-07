@@ -3,9 +3,9 @@
  *
  * Code generated for Simulink model 'Controllers'.
  *
- * Model version                  : 1.239
+ * Model version                  : 1.263
  * Simulink Coder version         : 9.8 (R2022b) 13-May-2022
- * C/C++ source code generated on : Tue Aug 25 11:49:06 2026
+ * C/C++ source code generated on : Tue Oct  6 16:37:01 2026
  *
  * Target selection: ert.tlc
  * Embedded hardware selection: ARM Compatible->ARM Cortex-M
@@ -17,10 +17,10 @@
 
 /* Invariant block signals (default storage) */
 const ConstB_Controllers_T Controllers_ConstB = {
-  1555.4,                              /* '<S2>/Product3' */
-  0.0061394474640052207,               /* '<S2>/Divide1' */
+  2694.0318260926319,                  /* '<S2>/Product3' */
+  0.0035446116460189792,               /* '<S2>/Divide1' */
   16.5,                                /* '<S2>/Gain' */
-  0.10130088315608614                  /* '<S2>/Product1' */
+  0.058486092159313156                 /* '<S2>/Product1' */
 };
 
 /*

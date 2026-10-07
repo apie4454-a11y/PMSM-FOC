@@ -1,7 +1,7 @@
 # Motor Parameters Derivation — J and B Calculation
 
 **Date:** 09-04-2026  
-**Motor:** iFligh GM3506 PMSM (11 pole pairs)  
+**Motor:** iFlight (iPower) GM3506 PMSM (11 pole pairs)  
 **Source:** Datasheet specifications + physics-based calculation
 
 ---
@@ -10,8 +10,8 @@
 
 ### Given Specifications
 - Motor outer diameter: 40 mm
-- Motor length: 25.8 mm
-- Total motor mass: 72 g
+- Motor length: 25.8 mm *(datasheet: height 17.8 mm incl. encoder housing)*
+- Total motor mass: 72 g *(datasheet: 64 ± 0.2 g)*
 - Configuration: 24N/22P (11 pole pairs)
 
 ### Rotor Geometry Estimation
@@ -44,6 +44,8 @@ $$J = \frac{1}{2} × 0.0216 × (0.000324 + 0.000025)$$
 $$J = \frac{1}{2} × 0.0216 × 0.000349$$
 
 $$J = 3.77 \times 10^{-6} \text{ kg·m}^2 ≈ \boxed{3.8 \times 10^{-6} \text{ kg·m}^2}$$
+
+> **Note (06-10-2026):** this is an estimate with two weak assumptions. (1) With the datasheet mass of 64 g, the same 30% rule gives 19.2 g and J ≈ 3.35e-6 kg·m². (2) The GM3506 is an **outrunner**: the rotor is the outer bell (Ø40 mm) carrying the magnets, so most rotor mass sits near r ≈ 19 mm; a thin-ring estimate (J ≈ m·r²) gives up to ≈ 7e-6 kg·m². J is therefore uncertain in the range ~3–7e-6 kg·m²; the model keeps 3.8e-6 until it is measured (spin-down or step test).
 
 ---
 
@@ -131,13 +133,13 @@ $$K_{i,legacy} = 1 × 10^{-6} × 1256.6 = 0.00126$$
 ### Calculated Parameters
 $$K_{i,calc} = 4.5 × 10^{-5} × 1256.6 = 0.0565$$
 
-**Expected:** 7 second settling naturally (no multiplier needed)
+**Note:** with the speed PI zero cancelling the mechanical pole, the reference response is set by the 200 Hz bandwidth (milliseconds); the load-disturbance recovery is set by J/B ≈ 85 ms (observed ~0.3 s in SIL). The earlier "7 second settling" figures came from the legacy parameters and do not apply.
 
 ---
 
 ## Conclusion
 
-The calculated J and B values are **derivable from public iFligh datasheet specifications** using standard physics equations (hollow cylinder inertia, power analysis). They represent the **actual motor** rather than synthetic estimates.
+The J and B values are **estimated from public iFlight datasheet data** using standard physics equations (hollow-cylinder inertia, no-load power analysis). They are estimates, not measurements: J depends on the assumed rotor geometry, and B lumps friction, iron and driver losses into one equivalent viscous term. Both should be confirmed by measurement.
 
 **Implementation:** Motor_Parameters.m contains both legacy and calculated values, allowing side-by-side comparison during validation testing.
 
@@ -148,7 +150,7 @@ The calculated J and B values are **derivable from public iFligh datasheet speci
 ## References
 
 - **Hollow Cylinder Inertia:** Goldstein, H. (1980). Classical Mechanics. 2nd ed. Addison-Wesley.
-- **Power Analysis:** Motor no-load test at rated voltage (iFligh datasheet, 16V specification)
+- **Power Analysis:** Motor no-load test at rated voltage (iFlight datasheet, 16 V specification; 0.17 A is the DC supply current)
 - **Viscous Damping:** Estimated from mechanical power loss via $P = B·\omega^2$ dominance at high speed
 
 ---
