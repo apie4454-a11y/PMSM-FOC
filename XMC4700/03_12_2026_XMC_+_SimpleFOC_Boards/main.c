@@ -3,11 +3,14 @@
 #include <math.h>
 
 /* ---------------------------------------------------------------------------
- * Stage C-F: open-loop spin, current sensing, encoder angle, id/iq
+ * Stage C-G: open-loop spin, current sensing, encoder angle, id/iq,
+ *            closed current loop (FOC)
  *
- *   The motor still runs OPEN LOOP (imposed theta_e). The encoder angle and
- *   the Clarke/Park transform are computed every 50 us, but only to observe
- *   id and iq; nothing is fed back yet.
+ *   ctrl_mode = 0: OPEN LOOP (imposed theta_e, V_amp, f_target), id/iq only
+ *                  observed (Stages C-F).
+ *   ctrl_mode = 1: CURRENT LOOP: PI on id and iq with the encoder angle,
+ *                  references id_ref, iq_ref (Stage G). No speed loop.
+ *   Change ctrl_mode, id_ref, iq_ref live in the Expressions view.
  *
  *   PWM A : PWM_CCU8_0 ch1  -> P0.3   -> shield D6
  *   PWM B : PWM_CCU8_0 ch2  -> P2.11  -> shield D10
@@ -96,6 +99,26 @@ volatile float id = 0.0f, iq = 0.0f;              /* rotor frame [A]       */
 volatile float id_avg = 0.0f, iq_avg = 0.0f;      /* 100 ms averages [A]   */
 volatile float ia_avg = 0.0f, ib_avg = 0.0f;      /* 100 ms averages [A], for diagnosis */
 
+/* --- current loop (Stage G) ----------------------------------------------
+ * PI on id and iq, designed like the Simulink model (Motor_Parameters.m):
+ *   Kp = L * w_bw,  Ki = R * w_bw   (zero of the PI cancels the R/L pole)
+ *   R = 2.8 ohm (per phase), L = 2 mH (assumed, not measured)
+ * Bandwidth 500 Hz for the first test (the model used 2 kHz, without the
+ * real delays): Kp = 0.002 * 2pi*500 = 6.28 V/A, Ki = 2.8 * 2pi*500 = 8796 V/(A s)
+ * Output limit V_lim [V] on |(vd, vq)|; the bus allows at most 6 V with
+ * duty = 0.5 + v/12. V_lim also caps the speed if the motor runs free.     */
+volatile uint8_t ctrl_mode = 0U;          /* 0 = open loop, 1 = current loop */
+volatile float   id_ref = 0.0f;           /* [A] */
+volatile float   iq_ref = 0.0f;           /* [A] */
+volatile float   Kp_i   = 6.283f;         /* [V/A]     */
+volatile float   Ki_i   = 8796.0f;        /* [V/(A s)] */
+volatile float   V_lim  = 2.0f;           /* [V], max 6 */
+volatile float   I_trip = 1.2f;           /* [A] any phase above this -> driver off */
+volatile float   vd = 0.0f, vq = 0.0f;    /* PI outputs [V] */
+volatile float   vd_avg = 0.0f, vq_avg = 0.0f;  /* 100 ms averages [V] */
+volatile uint8_t drv_on = 0U;             /* 1 = DRV8313 enabled (set by main) */
+volatile uint8_t trip = 0U;               /* 1 = overcurrent trip happened */
+
 /* Read the latest encoder PWM frame from CAPTURE_0. Called every 50 us from
  * the ISR; a new frame arrives only every ~0.9 ms.
  *
@@ -159,6 +182,9 @@ void Current_Sample_ISR(void) {
     static float    sq_a = 0.0f, sq_b = 0.0f;
     static uint32_t dq_n = 0U;
     static float    sum_id = 0.0f, sum_iq = 0.0f, sum_ia = 0.0f, sum_ib = 0.0f;
+    static float    sum_vd = 0.0f, sum_vq = 0.0f;
+    static float    int_d = 0.0f, int_q = 0.0f;   /* PI integrator states [V] */
+    float c_th = 1.0f, s_th = 0.0f;               /* cos/sin of theta_rot     */
 
     isr_count++;
 
@@ -198,6 +224,13 @@ void Current_Sample_ISR(void) {
         if (ia < pa_min) pa_min = ia;
         if (ib > pb_max) pb_max = ib;
         if (ib < pb_min) pb_min = ib;
+
+        /* overcurrent trip: driver off at once, stays off until the button */
+        if (drv_on && (fabsf(ia) > I_trip || fabsf(ib) > I_trip || fabsf(ic) > I_trip)) {
+            DIGITAL_IO_SetOutputLow(&D8_Enable_FOC_Board);
+            drv_on = 0U;
+            trip = 1U;
+        }
         sq_a += ia * ia;
         sq_b += ib * ib;
         if (++peak_n >= 20000U) {
@@ -213,7 +246,7 @@ void Current_Sample_ISR(void) {
     /* ---- 1b. rotor angle from the encoder (kept until a new frame) ------- */
     (void)encoder_read();
 
-    /* ---- 1c. Clarke + Park: observe id, iq (not used for control yet) ---
+    /* ---- 1c. Clarke + Park: id, iq (fed back when ctrl_mode = 1) --------
      * Clarke (amplitude-invariant, ia + ib + ic = 0):
      *   i_alpha = ia
      *   i_beta  = (ia + 2*ib) / sqrt(3)
@@ -221,8 +254,8 @@ void Current_Sample_ISR(void) {
      *   id =  i_alpha*cos(th) + i_beta*sin(th)
      *   iq = -i_alpha*sin(th) + i_beta*cos(th)                              */
     if (cal_done) {
-        float c_th = cosf(theta_rot);
-        float s_th = sinf(theta_rot);
+        c_th = cosf(theta_rot);
+        s_th = sinf(theta_rot);
         i_alpha = ia;
         i_beta  = (ia + 2.0f * ib) * 0.57735027f;     /* 1/sqrt(3) */
         id =  i_alpha * c_th + i_beta * s_th;
@@ -232,29 +265,86 @@ void Current_Sample_ISR(void) {
         sum_iq += iq;
         sum_ia += ia;
         sum_ib += ib;
+        sum_vd += vd;
+        sum_vq += vq;
         if (++dq_n >= 2000U) {                        /* 100 ms average */
             id_avg = sum_id / 2000.0f;
             iq_avg = sum_iq / 2000.0f;
             ia_avg = sum_ia / 2000.0f;
             ib_avg = sum_ib / 2000.0f;
-            sum_id = sum_iq = sum_ia = sum_ib = 0.0f;
+            vd_avg = sum_vd / 2000.0f;
+            vq_avg = sum_vq / 2000.0f;
+            sum_id = sum_iq = sum_ia = sum_ib = sum_vd = sum_vq = 0.0f;
             dq_n = 0U;
         }
     }
 
-    /* ---- 2. open-loop voltage vector ------------------------------------- */
-    float step = f_ramp * TS;
-    if (f_elec < f_target - step)      f_elec += step;
-    else if (f_elec > f_target + step) f_elec -= step;
-    else                               f_elec  = f_target;
+    float va, vb, vc;
 
-    theta_e += TWO_PI * f_elec * TS;
-    if (theta_e >= TWO_PI) theta_e -= TWO_PI;
-    if (theta_e < 0.0f)    theta_e += TWO_PI;
+    if (ctrl_mode == 0U) {
+        /* ---- 2a. OPEN LOOP: imposed rotating voltage vector -------------- */
+        float step = f_ramp * TS;
+        if (f_elec < f_target - step)      f_elec += step;
+        else if (f_elec > f_target + step) f_elec -= step;
+        else                               f_elec  = f_target;
 
-    float va = V_amp * cosf(theta_e);
-    float vb = V_amp * cosf(theta_e - TWO_PI / 3.0f);
-    float vc = V_amp * cosf(theta_e + TWO_PI / 3.0f);
+        theta_e += TWO_PI * f_elec * TS;
+        if (theta_e >= TWO_PI) theta_e -= TWO_PI;
+        if (theta_e < 0.0f)    theta_e += TWO_PI;
+
+        va = V_amp * cosf(theta_e);
+        vb = V_amp * cosf(theta_e - TWO_PI / 3.0f);
+        vc = V_amp * cosf(theta_e + TWO_PI / 3.0f);
+        vd = vq = 0.0f;
+        int_d = int_q = 0.0f;              /* clean start when switching to 1 */
+    } else {
+        /* ---- 2b. CURRENT LOOP (FOC) --------------------------------------
+         * Runs only with the driver on and fresh offsets; otherwise the PI
+         * is held at zero so nothing winds up while the driver is off.     */
+        if (drv_on && cal_done) {
+            float lim = V_lim;
+            if (lim > 6.0f) lim = 6.0f;    /* bus limit: duty = 0.5 + v/12 */
+
+            /* PI per axis. Anti-windup: the integrator is clamped to +-lim */
+            float ed = id_ref - id;
+            float eq = iq_ref - iq;
+            int_d += Ki_i * TS * ed;
+            int_q += Ki_i * TS * eq;
+            if (int_d >  lim) int_d =  lim;
+            if (int_d < -lim) int_d = -lim;
+            if (int_q >  lim) int_q =  lim;
+            if (int_q < -lim) int_q = -lim;
+            float vd_c = Kp_i * ed + int_d;
+            float vq_c = Kp_i * eq + int_q;
+
+            /* limit the length of the voltage vector to lim, keep direction */
+            float mag = sqrtf(vd_c * vd_c + vq_c * vq_c);
+            if (mag > lim) {
+                vd_c *= lim / mag;
+                vq_c *= lim / mag;
+            }
+            vd = vd_c;
+            vq = vq_c;
+        } else {
+            vd = vq = 0.0f;
+            int_d = int_q = 0.0f;
+        }
+
+        /* inverse Park (rotor -> stator frame), same angle as the Park:
+         *   v_alpha = vd*cos(th) - vq*sin(th)
+         *   v_beta  = vd*sin(th) + vq*cos(th)
+         * inverse Clarke (amplitude-invariant):
+         *   va = v_alpha
+         *   vb = -v_alpha/2 + (sqrt3/2)*v_beta
+         *   vc = -v_alpha/2 - (sqrt3/2)*v_beta
+         * Check: th = 0, vq = 0 -> va = vd, vb = vc = -vd/2, the same as the
+         * open loop at theta_e = 0.                                         */
+        float v_alpha = vd * c_th - vq * s_th;
+        float v_beta  = vd * s_th + vq * c_th;
+        va = v_alpha;
+        vb = -0.5f * v_alpha + 0.8660254f * v_beta;
+        vc = -0.5f * v_alpha - 0.8660254f * v_beta;
+    }
 
     /* ---- 3. new duties (take effect at the next period match) ------------ */
     PWM_CCU8_SetDutyCycleSymmetric(&PWM_CCU8_0, XMC_CCU8_SLICE_COMPARE_CHANNEL_1, volt_to_duty(va));
@@ -272,25 +362,30 @@ int main(void) {
     PWM_CCU8_Start(&PWM_CCU8_1);   /* CCU80 slice 1: P5.10 (C)           */
 
     CAPTURE_Start(&CAPTURE_0);     /* encoder PWM capture on P1.1        */
-    SEGGER_RTT_WriteString(0, "\r\nStage F: id/iq observed in open loop\r\n");
-    SEGGER_RTT_WriteString(0, "counts th_rot[deg] th_e[deg] ia[mA] ib[mA] id[mA] iq[mA] frames EN\r\n");
+    SEGGER_RTT_WriteString(0, "\r\nStage G: current loop (ctrl_mode 0 = open loop, 1 = FOC)\r\n");
+    SEGGER_RTT_WriteString(0, "counts th_rot[deg] th_e[deg] ia[mA] ib[mA] id[mA] iq[mA] vd[mV] vq[mV] frames EN mode\r\n");
     uint32_t last_print = 0U;
     uint32_t last_frames = 0U;
 
     /* Driver stays OFF (P1.0 initial level Low) until the button is pressed.
      * The current offsets are calibrated during the first 0.2 s, while the
      * driver is off; the button is ignored until then. They are calibrated
-     * again on every press that switches the driver on.                    */
-    uint8_t enabled = 0U;
+     * again on every press that switches the driver on.
+     * drv_on is shared with the ISR, which clears it on an overcurrent trip. */
 
     while(1) {
+        if (trip) {
+            trip = 0U;
+            SEGGER_RTT_WriteString(0, "*** OVERCURRENT TRIP: driver off (press BUTTON2 to enable again) ***\r\n");
+        }
+
         /* ---- print every 100 ms (2000 ISRs at 20 kHz) --------------------
          * SEGGER_RTT_printf has no %f: angles in degrees, currents in mA.
          * frames = new encoder frames in the last 100 ms (expect ~111).    */
         if ((uint32_t)(isr_count - last_print) >= 2000U) {
             last_print = isr_count;
             uint32_t fr = enc_frames;
-            SEGGER_RTT_printf(0, "%4d %3u %3u %5d %5d %5d %5d %3u %u\r\n",
+            SEGGER_RTT_printf(0, "%4d %3u %3u %5d %5d %5d %5d %5d %5d %3u %u %u\r\n",
                 (int)enc_counts,
                 (unsigned)(theta_rot * 57.2958f),
                 (unsigned)(theta_e * 57.2958f),
@@ -298,8 +393,11 @@ int main(void) {
                 (int)(ib_avg * 1000.0f),
                 (int)(id_avg * 1000.0f),
                 (int)(iq_avg * 1000.0f),
+                (int)(vd_avg * 1000.0f),
+                (int)(vq_avg * 1000.0f),
                 (unsigned)(fr - last_frames),
-                (unsigned)enabled);
+                (unsigned)drv_on,
+                (unsigned)ctrl_mode);
             last_frames = fr;
         }
 
@@ -307,8 +405,7 @@ int main(void) {
         if (cal_done && DIGITAL_IO_GetInput(&Push_Button_To_Start) == 0U) {
             delay_ms(20);                                          /* debounce */
             if (DIGITAL_IO_GetInput(&Push_Button_To_Start) == 0U) {
-                enabled ^= 1U;                                     /* toggle   */
-                if (enabled) {
+                if (!drv_on) {                                     /* toggle   */
                     /* Recalibrate the current offsets first (driver still
                      * off, so the current is zero). The sensor zero can move
                      * between runs (warm-up, or a step in the sensors'
@@ -319,8 +416,10 @@ int main(void) {
                     while (!cal_done)   { }                        /* 0.2 s later: new offsets ready  */
                     f_elec = 0.0f;                                 /* start from standstill */
                     DIGITAL_IO_SetOutputHigh(&D8_Enable_FOC_Board);  /* DRV8313 ON  */
+                    drv_on = 1U;                                   /* PI starts from zero */
                 } else {
                     DIGITAL_IO_SetOutputLow(&D8_Enable_FOC_Board);   /* DRV8313 OFF */
+                    drv_on = 0U;
                 }
                 while (DIGITAL_IO_GetInput(&Push_Button_To_Start) == 0U) { }  /* wait for release */
                 delay_ms(20);                                      /* debounce release */
