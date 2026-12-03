@@ -1,0 +1,330 @@
+#include "DAVE.h"
+#include "SEGGER_RTT.h"
+#include <math.h>
+
+/* ---------------------------------------------------------------------------
+ * Stage C-F: open-loop spin, current sensing, encoder angle, id/iq
+ *
+ *   The motor still runs OPEN LOOP (imposed theta_e). The encoder angle and
+ *   the Clarke/Park transform are computed every 50 us, but only to observe
+ *   id and iq; nothing is fed back yet.
+ *
+ *   PWM A : PWM_CCU8_0 ch1  -> P0.3   -> shield D6
+ *   PWM B : PWM_CCU8_0 ch2  -> P2.11  -> shield D10
+ *   PWM C : PWM_CCU8_1 ch1  -> P5.10  -> shield D5
+ *   Enable: P1.0 -> shield D8, toggled by BUTTON2 (P15.12)
+ *   ia    : shield A0 -> P14.0 (VADC G0 CH0)
+ *   ib    : shield A2 -> P14.2 (VADC G0 CH2)
+ *   enc   : AS5048A PWM out -> P1.1 (CCU4 capture, CAPTURE_0)
+ *           encoder powered from the shield encoder header (VDD = 3.3 V, GND)
+ *
+ * Timing (set up in DAVE, no manual interrupt code):
+ *   CCU80 slice 2 period match (top of the centre-aligned count)
+ *     -> SR2 -> VADC G0 scan trigger -> converts Channel_A, Channel_B
+ *     -> end of scan -> Current_Sample_ISR (every 50 us)
+ *
+ * The tuning values are volatile so they can be changed live in the
+ * debugger's Expressions view.
+ * ------------------------------------------------------------------------- */
+
+#define TWO_PI      6.28318531f
+#define TS          50e-6f          /* PWM / ISR period: 20 kHz            */
+#define VDC         12.0f           /* DC bus voltage                      */
+#define DUTY_MIN    0.05f           /* keep duties away from 0 % and 100 % */
+#define DUTY_MAX    0.95f
+
+/* ACS712ELC-05B: 185 mV/A at 5 V supply, output scales with supply.
+ * Shield VDD = 3.3 V -> about 185 * 3.3/5 = 122 mV/A (to be verified).
+ * ADC: 12 bit, 3.3 V reference -> 4096 counts / 3.3 V.                     */
+#define ADC_COUNTS_PER_VOLT  (4096.0f / 3.3f)
+#define CAL_SAMPLES          4000U  /* 0.2 s of samples for the zero offset */
+
+/* --- open-loop tuning ---------------------------------------------------- */
+volatile float V_amp    = 1.5f;     /* phase voltage amplitude [V]          */
+volatile float f_target = 0.0f;    /* electrical frequency target [Hz]     */
+volatile float f_ramp   = 2.0f;     /* ramp rate toward f_target [Hz/s]     */
+
+/* --- current sensing ----------------------------------------------------- */
+volatile float sens_V_per_A = 0.122f;   /* ACS712 sensitivity at 3.3 V supply */
+
+volatile uint16_t ia_raw = 0U, ib_raw = 0U;       /* ADC counts            */
+volatile float    ia_offset = 2048.0f, ib_offset = 2048.0f;  /* zero-current counts */
+volatile uint8_t  cal_done = 0U;                   /* 1 after offset calibration */
+volatile uint8_t  cal_request = 0U;                /* set by main: recalibrate now */
+volatile uint32_t cal_count = 0U;                  /* number of calibrations done */
+volatile float    ia = 0.0f, ib = 0.0f, ic = 0.0f; /* phase currents [A]   */
+
+/* peaks over the last second, for checking amplitude without a plot */
+volatile float ia_max = 0.0f, ia_min = 0.0f, ib_max = 0.0f, ib_min = 0.0f;
+/* RMS over the last second: less sensitive to noise spikes than peaks.
+ * For a sine, amplitude = 1.414 * RMS.                                     */
+volatile float ia_rms = 0.0f, ib_rms = 0.0f;
+
+/* --- state --------------------------------------------------------------- */
+volatile float    f_elec    = 0.0f; /* present electrical frequency [Hz]   */
+volatile float    theta_e   = 0.0f; /* imposed electrical angle [rad]      */
+volatile uint32_t isr_count = 0U;   /* should rise by 20000 every second   */
+
+/* --- encoder (AS5048A PWM output) ----------------------------------------
+ * One PWM frame = 4119 encoder clock periods: 16 fixed high periods, then
+ * 0..4095 high periods for the angle, then low for the rest. The frame
+ * frequency (~1 kHz) drifts with the chip's oscillator, so the angle is
+ * taken from the ratio high/period, never from the high time alone:
+ *     counts = (t_high / t_period) * 4119 - 16      (0..4095 = 0..360 deg)
+ * ------------------------------------------------------------------------- */
+#define POLE_PAIRS      11U
+#define ENC_FRAME       4119.0f
+#define ENC_HEADER      16.0f
+
+/* Rotor electrical angle from the encoder (measured in Topic 7, standstill):
+ *   theta_rot = -(counts * 11 * 2pi/4096) + ENC_OFFSET      (mod 2pi)
+ * minus sign: the encoder counts opposite to theta_e.
+ * ENC_OFFSET = -67.0 deg: encoder zero vs electrical zero (phase A axis).   */
+#define ENC_RAD_PER_COUNT  ((float)POLE_PAIRS * TWO_PI / 4096.0f)
+#define ENC_OFFSET         (-67.0f * TWO_PI / 360.0f)
+
+volatile uint32_t enc_period = 0U, enc_high = 0U; /* capture timer ticks   */
+volatile int32_t  enc_counts = 0;                 /* 0..4095 mechanical    */
+volatile uint32_t enc_mech_ddeg = 0U;             /* mech angle, 0.1 deg   */
+volatile uint32_t enc_elec_deg = 0U;              /* raw electrical angle, deg (no offset) */
+volatile uint32_t enc_frames = 0U;                /* new encoder frames (~1100 per s) */
+volatile float    theta_rot = 0.0f;               /* rotor electrical angle [rad] */
+
+/* --- Clarke / Park ------------------------------------------------------- */
+volatile float i_alpha = 0.0f, i_beta = 0.0f;     /* stator frame [A]      */
+volatile float id = 0.0f, iq = 0.0f;              /* rotor frame [A]       */
+volatile float id_avg = 0.0f, iq_avg = 0.0f;      /* 100 ms averages [A]   */
+volatile float ia_avg = 0.0f, ib_avg = 0.0f;      /* 100 ms averages [A], for diagnosis */
+
+/* Read the latest encoder PWM frame from CAPTURE_0. Called every 50 us from
+ * the ISR; a new frame arrives only every ~0.9 ms.
+ *
+ * The status of CAPTURE_GetPeriodDutyCycle is IGNORED on purpose: it relies
+ * on the capture registers' "full" flags, which are cleared by every read.
+ * The high time and the period are captured at different edges, so a
+ * 20 kHz poll often finds only one flag set; requiring both made the read
+ * fail more and more often until no frame was accepted at all (seen as
+ * frames = 0). The registers always hold the latest captured values, so
+ * they are used directly; a new frame is recognised by a change in value.
+ * Returns 1 on a new frame.                                                 */
+static uint8_t encoder_read(void) {
+    static uint32_t last_period = 0U, last_high = 0U;
+    uint32_t period = 0U, high = 0U;
+    (void)CAPTURE_GetPeriodDutyCycle(&CAPTURE_0, &period, &high);
+    if (period == 0U || high > period) {
+        return 0U;                                   /* nothing valid yet */
+    }
+    if (period == last_period && high == last_high) {
+        return 0U;                                   /* same frame as before */
+    }
+    last_period = period;
+    last_high   = high;
+    enc_frames++;
+    enc_period = period;
+    enc_high   = high;
+
+    int32_t c = (int32_t)(((float)high / (float)period) * ENC_FRAME - ENC_HEADER + 0.5f);
+    if (c < 0)    c = 0;
+    if (c > 4095) c = 4095;
+    enc_counts    = c;
+    enc_mech_ddeg = ((uint32_t)c * 3600U) / 4096U;
+    enc_elec_deg  = (((uint32_t)c * POLE_PAIRS) % 4096U) * 360U / 4096U;
+
+    /* rotor electrical angle, wrapped to 0..2pi */
+    float th = fmodf(-(float)c * ENC_RAD_PER_COUNT + ENC_OFFSET, TWO_PI);
+    if (th < 0.0f) th += TWO_PI;
+    theta_rot = th;
+    return 1U;
+}
+
+static void delay_ms(uint32_t ms) {
+    /* rough busy-wait at 144 MHz (good enough for debounce) */
+    for (volatile uint32_t i = 0; i < ms * 24000U; i++) { }
+}
+
+/* phase voltage [V] -> PWM_CCU8 duty in 0.01 % units (0..10000) */
+static uint32_t volt_to_duty(float v) {
+    float d = 0.5f + v / VDC;
+    if (d < DUTY_MIN) d = DUTY_MIN;
+    if (d > DUTY_MAX) d = DUTY_MAX;
+    return (uint32_t)(d * 10000.0f);
+}
+
+/* Called by the ADC app at the end of each scan (both currents converted) */
+void Current_Sample_ISR(void) {
+    static uint32_t cal_n = 0U;
+    static float    cal_sum_a = 0.0f, cal_sum_b = 0.0f;
+    static uint32_t peak_n = 0U;
+    static float    pa_max = 0.0f, pa_min = 0.0f, pb_max = 0.0f, pb_min = 0.0f;
+    static float    sq_a = 0.0f, sq_b = 0.0f;
+    static uint32_t dq_n = 0U;
+    static float    sum_id = 0.0f, sum_iq = 0.0f, sum_ia = 0.0f, sum_ib = 0.0f;
+
+    isr_count++;
+
+    /* ---- 1. read the currents ------------------------------------------- */
+    ia_raw = ADC_MEASUREMENT_ADV_GetResult(&ADC_MEASUREMENT_ADV_0_Channel_A);
+    ib_raw = ADC_MEASUREMENT_ADV_GetResult(&ADC_MEASUREMENT_ADV_0_Channel_B);
+
+    /* Recalibration request from main (each time the driver is switched on):
+     * restart the offset averaging. The driver is still off, so I = 0.     */
+    if (cal_request) {
+        cal_n = 0U;
+        cal_sum_a = cal_sum_b = 0.0f;
+        cal_done = 0U;
+        cal_request = 0U;
+    }
+
+    if (!cal_done) {
+        /* driver is off (at startup, or before each enable): average the
+         * zero-current output of both sensors for 0.2 s                    */
+        cal_sum_a += (float)ia_raw;
+        cal_sum_b += (float)ib_raw;
+        if (++cal_n >= CAL_SAMPLES) {
+            ia_offset = cal_sum_a / (float)CAL_SAMPLES;
+            ib_offset = cal_sum_b / (float)CAL_SAMPLES;
+            cal_count++;
+            cal_done  = 1U;
+        }
+    } else {
+        /* currents and peaks only once the offsets are known */
+        float counts_per_A = sens_V_per_A * ADC_COUNTS_PER_VOLT;
+        ia = ((float)ia_raw - ia_offset) / counts_per_A;
+        ib = ((float)ib_raw - ib_offset) / counts_per_A;
+        ic = -ia - ib;
+
+        /* peaks over one second (20000 samples) */
+        if (ia > pa_max) pa_max = ia;
+        if (ia < pa_min) pa_min = ia;
+        if (ib > pb_max) pb_max = ib;
+        if (ib < pb_min) pb_min = ib;
+        sq_a += ia * ia;
+        sq_b += ib * ib;
+        if (++peak_n >= 20000U) {
+            ia_max = pa_max; ia_min = pa_min; ib_max = pb_max; ib_min = pb_min;
+            ia_rms = sqrtf(sq_a / 20000.0f);
+            ib_rms = sqrtf(sq_b / 20000.0f);
+            pa_max = pa_min = pb_max = pb_min = 0.0f;
+            sq_a = sq_b = 0.0f;
+            peak_n = 0U;
+        }
+    }
+
+    /* ---- 1b. rotor angle from the encoder (kept until a new frame) ------- */
+    (void)encoder_read();
+
+    /* ---- 1c. Clarke + Park: observe id, iq (not used for control yet) ---
+     * Clarke (amplitude-invariant, ia + ib + ic = 0):
+     *   i_alpha = ia
+     *   i_beta  = (ia + 2*ib) / sqrt(3)
+     * Park with the measured rotor angle:
+     *   id =  i_alpha*cos(th) + i_beta*sin(th)
+     *   iq = -i_alpha*sin(th) + i_beta*cos(th)                              */
+    if (cal_done) {
+        float c_th = cosf(theta_rot);
+        float s_th = sinf(theta_rot);
+        i_alpha = ia;
+        i_beta  = (ia + 2.0f * ib) * 0.57735027f;     /* 1/sqrt(3) */
+        id =  i_alpha * c_th + i_beta * s_th;
+        iq = -i_alpha * s_th + i_beta * c_th;
+
+        sum_id += id;
+        sum_iq += iq;
+        sum_ia += ia;
+        sum_ib += ib;
+        if (++dq_n >= 2000U) {                        /* 100 ms average */
+            id_avg = sum_id / 2000.0f;
+            iq_avg = sum_iq / 2000.0f;
+            ia_avg = sum_ia / 2000.0f;
+            ib_avg = sum_ib / 2000.0f;
+            sum_id = sum_iq = sum_ia = sum_ib = 0.0f;
+            dq_n = 0U;
+        }
+    }
+
+    /* ---- 2. open-loop voltage vector ------------------------------------- */
+    float step = f_ramp * TS;
+    if (f_elec < f_target - step)      f_elec += step;
+    else if (f_elec > f_target + step) f_elec -= step;
+    else                               f_elec  = f_target;
+
+    theta_e += TWO_PI * f_elec * TS;
+    if (theta_e >= TWO_PI) theta_e -= TWO_PI;
+    if (theta_e < 0.0f)    theta_e += TWO_PI;
+
+    float va = V_amp * cosf(theta_e);
+    float vb = V_amp * cosf(theta_e - TWO_PI / 3.0f);
+    float vc = V_amp * cosf(theta_e + TWO_PI / 3.0f);
+
+    /* ---- 3. new duties (take effect at the next period match) ------------ */
+    PWM_CCU8_SetDutyCycleSymmetric(&PWM_CCU8_0, XMC_CCU8_SLICE_COMPARE_CHANNEL_1, volt_to_duty(va));
+    PWM_CCU8_SetDutyCycleSymmetric(&PWM_CCU8_0, XMC_CCU8_SLICE_COMPARE_CHANNEL_2, volt_to_duty(vb));
+    PWM_CCU8_SetDutyCycleSymmetric(&PWM_CCU8_1, XMC_CCU8_SLICE_COMPARE_CHANNEL_1, volt_to_duty(vc));
+}
+
+int main(void) {
+    if (DAVE_Init() != DAVE_STATUS_SUCCESS) {
+        while(1);
+    }
+
+    /* PWM start also starts the period-match -> ADC trigger -> ISR chain */
+    PWM_CCU8_Start(&PWM_CCU8_0);   /* CCU80 slice 2: P0.3 (A), P2.11 (B) */
+    PWM_CCU8_Start(&PWM_CCU8_1);   /* CCU80 slice 1: P5.10 (C)           */
+
+    CAPTURE_Start(&CAPTURE_0);     /* encoder PWM capture on P1.1        */
+    SEGGER_RTT_WriteString(0, "\r\nStage F: id/iq observed in open loop\r\n");
+    SEGGER_RTT_WriteString(0, "counts th_rot[deg] th_e[deg] ia[mA] ib[mA] id[mA] iq[mA] frames EN\r\n");
+    uint32_t last_print = 0U;
+    uint32_t last_frames = 0U;
+
+    /* Driver stays OFF (P1.0 initial level Low) until the button is pressed.
+     * The current offsets are calibrated during the first 0.2 s, while the
+     * driver is off; the button is ignored until then. They are calibrated
+     * again on every press that switches the driver on.                    */
+    uint8_t enabled = 0U;
+
+    while(1) {
+        /* ---- print every 100 ms (2000 ISRs at 20 kHz) --------------------
+         * SEGGER_RTT_printf has no %f: angles in degrees, currents in mA.
+         * frames = new encoder frames in the last 100 ms (expect ~111).    */
+        if ((uint32_t)(isr_count - last_print) >= 2000U) {
+            last_print = isr_count;
+            uint32_t fr = enc_frames;
+            SEGGER_RTT_printf(0, "%4d %3u %3u %5d %5d %5d %5d %3u %u\r\n",
+                (int)enc_counts,
+                (unsigned)(theta_rot * 57.2958f),
+                (unsigned)(theta_e * 57.2958f),
+                (int)(ia_avg * 1000.0f),
+                (int)(ib_avg * 1000.0f),
+                (int)(id_avg * 1000.0f),
+                (int)(iq_avg * 1000.0f),
+                (unsigned)(fr - last_frames),
+                (unsigned)enabled);
+            last_frames = fr;
+        }
+
+        /* BUTTON2 (P15.12) is active low: 0 = pressed */
+        if (cal_done && DIGITAL_IO_GetInput(&Push_Button_To_Start) == 0U) {
+            delay_ms(20);                                          /* debounce */
+            if (DIGITAL_IO_GetInput(&Push_Button_To_Start) == 0U) {
+                enabled ^= 1U;                                     /* toggle   */
+                if (enabled) {
+                    /* Recalibrate the current offsets first (driver still
+                     * off, so the current is zero). The sensor zero can move
+                     * between runs (warm-up, or a step in the sensors'
+                     * 3.3 V supply), so a startup-only calibration is not
+                     * enough. Takes 0.2 s.                                  */
+                    cal_request = 1U;
+                    while (cal_request) { }                        /* ISR has restarted the averaging */
+                    while (!cal_done)   { }                        /* 0.2 s later: new offsets ready  */
+                    f_elec = 0.0f;                                 /* start from standstill */
+                    DIGITAL_IO_SetOutputHigh(&D8_Enable_FOC_Board);  /* DRV8313 ON  */
+                } else {
+                    DIGITAL_IO_SetOutputLow(&D8_Enable_FOC_Board);   /* DRV8313 OFF */
+                }
+                while (DIGITAL_IO_GetInput(&Push_Button_To_Start) == 0U) { }  /* wait for release */
+                delay_ms(20);                                      /* debounce release */
+            }
+        }
+    }
+}
