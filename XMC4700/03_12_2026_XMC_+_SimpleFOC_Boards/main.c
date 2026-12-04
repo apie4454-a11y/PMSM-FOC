@@ -171,7 +171,7 @@ volatile float omega_e       = 0.0f;      /* filtered, electrical [rad/s] */
  * 10 Hz; with the 5 ms window, 5 Hz leaves about 53 deg of phase margin.
  * If the real J is larger than assumed, the real bandwidth is lower (safe).
  * Runs every 5 ms, right after a new speed value.
- * Output iq limited to +-IQ_MAX; integrator clamped to the same (anti-windup).
+ * Output iq limited to +-IQ_MAX; integrator anti-windup selected by aw_dyn.
  * rpm_ref is followed through a ramp (RPM_RAMP rpm/s) for smooth steps.    */
 #define J_ROTOR   3.8e-6f    /* [kg m^2] assumed */
 #define B_FRIC    1.45e-4f   /* [N m s/rad] from H4b */
@@ -185,7 +185,38 @@ volatile float rpm_cmd    = 0.0f;         /* ramped command actually used [rpm] 
 volatile float Kp_w = J_ROTOR * TWO_PI * F_BW_W / KT;   /* = 2.04e-3 A/(rad/s) */
 volatile float Ki_w = B_FRIC  * TWO_PI * F_BW_W / KT;   /* = 0.0779  A/rad     */
 volatile float IQ_MAX     = 0.3f;         /* [A] limit on the speed-loop output */
+
+/* --- feed-forward (Stage I2) ----------------------------------------------
+ * Feedback (PI) reacts to an error after it appears; feed-forward supplies
+ * what is known to be needed before an error appears. The PI then only
+ * corrects what the model gets wrong. Both are switchable live (0/1) so
+ * their effect can be compared.
+ *
+ * ff_fric (speed loop): friction torque from the MEASURED friction model
+ *   (I1 + H4b: T = T_c + B*w, T_c = 1.3 mN m, B = 1.1e-4 N m s/rad):
+ *     iq_ff = (T_c*sign(rpm_cmd) + B*w_cmd) / Kt
+ *   = 42 mA at 100 rpm, 62 mA at 200 rpm, 82 mA at 300 rpm.
+ *   Aimed at the stick-slip at 100 rpm (iq collapsing after an overshoot).
+ *
+ * ff_emf (current loop): the speed terms of the dq voltage equations, as
+ *   in the Simulink model (Controllers.c):
+ *     vd_ff = -w_e*L*iq,   vq_ff = w_e*L*id + w_e*psi
+ *   using the FILTERED speed omega_e (Stage H). The model differentiates
+ *   theta every 50 us, which with this encoder gives ~1.2 V spikes; that is
+ *   why it was left out in Stage G.                                        */
+volatile uint8_t ff_fric = 0U;            /* 1 = friction feed-forward on */
+volatile uint8_t ff_emf  = 0U;            /* 1 = back-EMF/decoupling FF on */
+volatile float   Tc_ff   = 1.3e-3f;       /* [N m]  Coulomb friction (measured) */
+volatile float   B_ff    = 1.1e-4f;       /* [N m s/rad] viscous (measured) */
+volatile float   psi_ff  = 0.003545f;     /* [Wb] flux linkage (model value) */
+volatile float   iq_ff   = 0.0f;          /* friction FF output [A] (for display) */
+volatile float   iw_int  = 0.0f;          /* speed integrator [A] (for display) */
+volatile float   iq_int  = 0.0f;          /* q-axis current integrator [V] (for display) */
 volatile float iq_ref_w   = 0.0f;         /* speed-loop output = iq command [A] */
+/* aw_dyn: speed-integrator anti-windup. 0 = Stage I (clamp to +-IQ_MAX on its
+ * own), 1 = dynamic clamp to the room left by FF + P (added after F3, where
+ * the static clamp let the integrator wind to 300 mA on top of 61 mA FF).   */
+volatile uint8_t aw_dyn   = 1U;
 
 /* Read the latest encoder PWM frame from CAPTURE_0. Called every 50 us from
  * the ISR; a new frame arrives only every ~0.9 ms.
@@ -366,10 +397,34 @@ void Current_Sample_ISR(void) {
                 else                                 rpm_cmd  = rpm_ref;
 
                 float ew = (rpm_cmd - speed_rpm) * RPM_TO_RADS;   /* [rad/s] */
+                /* friction feed-forward from the ramped command (0 below 1 rpm,
+                 * so it does not chatter around standstill)                 */
+                float ff = 0.0f;
+                if (ff_fric) {
+                    float w_cmd = rpm_cmd * RPM_TO_RADS;
+                    if (rpm_cmd >  1.0f) ff = ( Tc_ff + B_ff * w_cmd) / KT;
+                    if (rpm_cmd < -1.0f) ff = (-Tc_ff + B_ff * w_cmd) / KT;
+                }
+                iq_ff = ff;
+
+                float p_w = Kp_w * ew;
                 int_w += Ki_w * SPEED_T * ew;
-                if (int_w >  IQ_MAX) int_w =  IQ_MAX;
-                if (int_w < -IQ_MAX) int_w = -IQ_MAX;
-                float iq_w = Kp_w * ew + int_w;
+                if (aw_dyn) {
+                    /* dynamic clamping: the integrator may only fill the room
+                     * the output limit leaves after FF and P. Then it never
+                     * stores more than the output can use, and has less to
+                     * unwind after the load is released.                    */
+                    float hi =  IQ_MAX - ff - p_w;  if (hi < 0.0f) hi = 0.0f;
+                    float lo = -IQ_MAX - ff - p_w;  if (lo > 0.0f) lo = 0.0f;
+                    if (int_w > hi) int_w = hi;
+                    if (int_w < lo) int_w = lo;
+                } else {
+                    /* Stage I: integrator clamped on its own to +-IQ_MAX */
+                    if (int_w >  IQ_MAX) int_w =  IQ_MAX;
+                    if (int_w < -IQ_MAX) int_w = -IQ_MAX;
+                }
+
+                float iq_w = ff + p_w + int_w;
                 if (iq_w >  IQ_MAX) iq_w =  IQ_MAX;
                 if (iq_w < -IQ_MAX) iq_w = -IQ_MAX;
                 iq_ref_w = iq_w;
@@ -377,8 +432,10 @@ void Current_Sample_ISR(void) {
                 /* not active: start clean next time, from the actual speed */
                 int_w = 0.0f;
                 iq_ref_w = 0.0f;
+                iq_ff = 0.0f;
                 rpm_cmd = speed_rpm;
             }
+            iw_int = int_w;
         }
     }
 
@@ -455,6 +512,13 @@ void Current_Sample_ISR(void) {
             float vd_c = Kp_i * ed + int_d;
             float vq_c = Kp_i * eq + int_q;
 
+            /* back-EMF / decoupling feed-forward (see ff_emf above) */
+            if (ff_emf) {
+                vd_c += -omega_e * L_PHASE * iq;
+                vq_c +=  omega_e * L_PHASE * id + omega_e * psi_ff;
+            }
+            iq_int = int_q;
+
             /* limit the length of the voltage vector to lim, keep direction */
             float mag = sqrtf(vd_c * vd_c + vq_c * vq_c);
             if (mag > lim) {
@@ -500,8 +564,8 @@ int main(void) {
     PWM_CCU8_Start(&PWM_CCU8_1);   /* CCU80 slice 1: P5.10 (C)           */
 
     CAPTURE_Start(&CAPTURE_0);     /* encoder PWM capture on P1.1        */
-    SEGGER_RTT_WriteString(0, "\r\nStage I: speed loop (ctrl_mode 0 = open loop, 1 = FOC current loop, 2 = FOC speed loop)\r\n");
-    SEGGER_RTT_WriteString(0, "counts th_rot[deg] th_e[deg] ia[mA] ib[mA] id[mA] iq[mA] vd[mV] vq[mV] rpm frames EN mode rej rpm_cmd\r\n");
+    SEGGER_RTT_WriteString(0, "\r\nStage I2: speed loop + feed-forward ff_fric/ff_emf (ctrl_mode 0 = open loop, 1 = FOC current loop, 2 = FOC speed loop)\r\n");
+    SEGGER_RTT_WriteString(0, "counts th_rot[deg] th_e[deg] ia[mA] ib[mA] id[mA] iq[mA] vd[mV] vq[mV] rpm frames EN mode rej rpm_cmd ff(fric,emf,aw) iq_ff[mA] iw_int[mA] iq_int[mV]\r\n");
     uint32_t last_print = 0U;
     uint32_t last_frames = 0U;
     uint32_t last_rej = 0U;
@@ -526,7 +590,7 @@ int main(void) {
             last_print = isr_count;
             uint32_t fr = enc_frames;
             uint32_t rj = enc_rejects;
-            SEGGER_RTT_printf(0, "%4d %3u %3u %5d %5d %5d %5d %5d %5d %5d %3u %u %u %u %5d\r\n",
+            SEGGER_RTT_printf(0, "%4d %3u %3u %5d %5d %5d %5d %5d %5d %5d %3u %u %u %u %5d %u%u%u %4d %4d %5d\r\n",
                 (int)enc_counts,
                 (unsigned)(theta_rot * 57.2958f),
                 (unsigned)(theta_e * 57.2958f),
@@ -541,7 +605,11 @@ int main(void) {
                 (unsigned)drv_on,
                 (unsigned)ctrl_mode,
                 (unsigned)(rj - last_rej),
-                (int)rpm_cmd);
+                (int)rpm_cmd,
+                (unsigned)ff_fric, (unsigned)ff_emf, (unsigned)aw_dyn,
+                (int)(iq_ff * 1000.0f),
+                (int)(iw_int * 1000.0f),
+                (int)(iq_int * 1000.0f));
             last_frames = fr;
             last_rej = rj;
         }
