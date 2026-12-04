@@ -3,13 +3,15 @@
 #include <math.h>
 
 /* ---------------------------------------------------------------------------
- * Stage C-H: open-loop spin, current sensing, encoder angle, id/iq,
- *            closed current loop (FOC), speed estimate
+ * Stage C-I: open-loop spin, current sensing, encoder angle, id/iq,
+ *            closed current loop (FOC), speed estimate, speed loop
  *
  *   ctrl_mode = 0: OPEN LOOP (imposed theta_e, V_amp, f_target), id/iq only
  *                  observed (Stages C-F).
  *   ctrl_mode = 1: CURRENT LOOP: PI on id and iq with the encoder angle,
- *                  references id_ref, iq_ref (Stage G). No speed loop.
+ *                  references id_ref, iq_ref (Stage G).
+ *   ctrl_mode = 2: SPEED LOOP: outer PI sets iq from rpm_ref (Stage I),
+ *                  inner current loop as in mode 1 (id_ref still used).
  *   Change ctrl_mode, id_ref, iq_ref live in the Expressions view.
  *
  *   PWM A : PWM_CCU8_0 ch1  -> P0.3   -> shield D6
@@ -151,6 +153,39 @@ volatile uint8_t trip = 0U;               /* 1 = overcurrent trip happened */
 volatile float speed_rpm_raw = 0.0f;      /* unfiltered, every 5 ms [rpm] */
 volatile float speed_rpm     = 0.0f;      /* filtered [rpm] (mechanical)  */
 volatile float omega_e       = 0.0f;      /* filtered, electrical [rad/s] */
+
+/* --- speed loop (Stage I) -------------------------------------------------
+ * Outer PI: speed error -> iq_ref for the current loop (ctrl_mode = 2).
+ * Same design method as the Simulink model and the current loop, now on the
+ * mechanical plant  T = J*dw/dt + B*w,  with torque T = Kt * iq:
+ *   Kp_w = J * w_bw / Kt     sets the crossover (bandwidth)
+ *   Ki_w = B * w_bw / Kt     puts the PI zero (Ki/Kp = B/J) on the plant pole
+ * Values:
+ *   J  = 3.8e-6 kg m^2   model estimate (Motor_Parameters.m), NOT measured
+ *   B  = 1.45e-4 N m s   from H4b: Kt*iq = 0.0585*0.092 = 5.4 mN m holds
+ *                        355 rpm = 37.2 rad/s; all friction treated as
+ *                        viscous (the model's 4.5e-5 is 3x lower)
+ *   Kt = 1.5 * 11 * 0.003545 = 0.0585 N m / A
+ * Bandwidth 5 Hz (the model used 200 Hz): the speed signal is late. The
+ * 20 ms filter alone costs atan(2pi*f*0.02) = 32 deg at 5 Hz, 51 deg at
+ * 10 Hz; with the 5 ms window, 5 Hz leaves about 53 deg of phase margin.
+ * If the real J is larger than assumed, the real bandwidth is lower (safe).
+ * Runs every 5 ms, right after a new speed value.
+ * Output iq limited to +-IQ_MAX; integrator clamped to the same (anti-windup).
+ * rpm_ref is followed through a ramp (RPM_RAMP rpm/s) for smooth steps.    */
+#define J_ROTOR   3.8e-6f    /* [kg m^2] assumed */
+#define B_FRIC    1.45e-4f   /* [N m s/rad] from H4b */
+#define KT        0.0585f    /* [N m/A] */
+#define F_BW_W    5.0f       /* [Hz] speed-loop bandwidth */
+#define RPM_TO_RADS  (TWO_PI / 60.0f)
+
+volatile float rpm_ref    = 0.0f;         /* speed command [rpm] */
+volatile float rpm_ramp   = 500.0f;       /* max change of the command [rpm/s] */
+volatile float rpm_cmd    = 0.0f;         /* ramped command actually used [rpm] */
+volatile float Kp_w = J_ROTOR * TWO_PI * F_BW_W / KT;   /* = 2.04e-3 A/(rad/s) */
+volatile float Ki_w = B_FRIC  * TWO_PI * F_BW_W / KT;   /* = 0.0779  A/rad     */
+volatile float IQ_MAX     = 0.3f;         /* [A] limit on the speed-loop output */
+volatile float iq_ref_w   = 0.0f;         /* speed-loop output = iq command [A] */
 
 /* Read the latest encoder PWM frame from CAPTURE_0. Called every 50 us from
  * the ISR; a new frame arrives only every ~0.9 ms.
@@ -320,6 +355,30 @@ void Current_Sample_ISR(void) {
             speed_rpm_raw = -(float)d * RPM_PER_COUNT;   /* minus: see sign note */
             speed_rpm += SPEED_ALPHA * (speed_rpm_raw - speed_rpm);
             omega_e = speed_rpm * (TWO_PI / 60.0f) * (float)POLE_PAIRS;
+
+            /* ---- 1b''. speed loop (ctrl_mode 2), every 5 ms -------------- */
+            static float int_w = 0.0f;            /* integrator [A] */
+            if (ctrl_mode == 2U && drv_on && cal_done) {
+                /* ramp the command towards rpm_ref */
+                float step_r = rpm_ramp * SPEED_T;
+                if (rpm_cmd < rpm_ref - step_r)      rpm_cmd += step_r;
+                else if (rpm_cmd > rpm_ref + step_r) rpm_cmd -= step_r;
+                else                                 rpm_cmd  = rpm_ref;
+
+                float ew = (rpm_cmd - speed_rpm) * RPM_TO_RADS;   /* [rad/s] */
+                int_w += Ki_w * SPEED_T * ew;
+                if (int_w >  IQ_MAX) int_w =  IQ_MAX;
+                if (int_w < -IQ_MAX) int_w = -IQ_MAX;
+                float iq_w = Kp_w * ew + int_w;
+                if (iq_w >  IQ_MAX) iq_w =  IQ_MAX;
+                if (iq_w < -IQ_MAX) iq_w = -IQ_MAX;
+                iq_ref_w = iq_w;
+            } else {
+                /* not active: start clean next time, from the actual speed */
+                int_w = 0.0f;
+                iq_ref_w = 0.0f;
+                rpm_cmd = speed_rpm;
+            }
         }
     }
 
@@ -384,7 +443,9 @@ void Current_Sample_ISR(void) {
 
             /* PI per axis. Anti-windup: the integrator is clamped to +-lim */
             float ed = id_ref - id;
-            float eq = iq_ref - iq;
+            /* iq command: set by hand (mode 1) or by the speed loop (mode 2) */
+            float iq_cmd = (ctrl_mode == 2U) ? iq_ref_w : iq_ref;
+            float eq = iq_cmd - iq;
             int_d += Ki_i * TS * ed;
             int_q += Ki_i * TS * eq;
             if (int_d >  lim) int_d =  lim;
@@ -439,8 +500,8 @@ int main(void) {
     PWM_CCU8_Start(&PWM_CCU8_1);   /* CCU80 slice 1: P5.10 (C)           */
 
     CAPTURE_Start(&CAPTURE_0);     /* encoder PWM capture on P1.1        */
-    SEGGER_RTT_WriteString(0, "\r\nStage H: speed estimate + encoder plausibility check (ctrl_mode 0 = open loop, 1 = FOC current loop)\r\n");
-    SEGGER_RTT_WriteString(0, "counts th_rot[deg] th_e[deg] ia[mA] ib[mA] id[mA] iq[mA] vd[mV] vq[mV] rpm frames EN mode rej\r\n");
+    SEGGER_RTT_WriteString(0, "\r\nStage I: speed loop (ctrl_mode 0 = open loop, 1 = FOC current loop, 2 = FOC speed loop)\r\n");
+    SEGGER_RTT_WriteString(0, "counts th_rot[deg] th_e[deg] ia[mA] ib[mA] id[mA] iq[mA] vd[mV] vq[mV] rpm frames EN mode rej rpm_cmd\r\n");
     uint32_t last_print = 0U;
     uint32_t last_frames = 0U;
     uint32_t last_rej = 0U;
@@ -465,7 +526,7 @@ int main(void) {
             last_print = isr_count;
             uint32_t fr = enc_frames;
             uint32_t rj = enc_rejects;
-            SEGGER_RTT_printf(0, "%4d %3u %3u %5d %5d %5d %5d %5d %5d %5d %3u %u %u %u\r\n",
+            SEGGER_RTT_printf(0, "%4d %3u %3u %5d %5d %5d %5d %5d %5d %5d %3u %u %u %u %5d\r\n",
                 (int)enc_counts,
                 (unsigned)(theta_rot * 57.2958f),
                 (unsigned)(theta_e * 57.2958f),
@@ -479,7 +540,8 @@ int main(void) {
                 (unsigned)(fr - last_frames),
                 (unsigned)drv_on,
                 (unsigned)ctrl_mode,
-                (unsigned)(rj - last_rej));
+                (unsigned)(rj - last_rej),
+                (int)rpm_cmd);
             last_frames = fr;
             last_rej = rj;
         }
