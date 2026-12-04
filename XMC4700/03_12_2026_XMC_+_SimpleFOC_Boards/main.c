@@ -3,8 +3,8 @@
 #include <math.h>
 
 /* ---------------------------------------------------------------------------
- * Stage C-G: open-loop spin, current sensing, encoder angle, id/iq,
- *            closed current loop (FOC)
+ * Stage C-H: open-loop spin, current sensing, encoder angle, id/iq,
+ *            closed current loop (FOC), speed estimate
  *
  *   ctrl_mode = 0: OPEN LOOP (imposed theta_e, V_amp, f_target), id/iq only
  *                  observed (Stages C-F).
@@ -100,24 +100,54 @@ volatile float id_avg = 0.0f, iq_avg = 0.0f;      /* 100 ms averages [A]   */
 volatile float ia_avg = 0.0f, ib_avg = 0.0f;      /* 100 ms averages [A], for diagnosis */
 
 /* --- current loop (Stage G) ----------------------------------------------
- * PI on id and iq, designed like the Simulink model (Motor_Parameters.m):
- *   Kp = L * w_bw,  Ki = R * w_bw   (zero of the PI cancels the R/L pole)
- *   R = 2.8 ohm (per phase), L = 2 mH (assumed, not measured)
- * Bandwidth 500 Hz for the first test (the model used 2 kHz, without the
- * real delays): Kp = 0.002 * 2pi*500 = 6.28 V/A, Ki = 2.8 * 2pi*500 = 8796 V/(A s)
+ * PI on id and iq, designed like the Simulink model (Motor_Parameters.m),
+ * by pole-zero cancellation:
+ *   Kp = L * w_bw   sets the crossover (bandwidth)
+ *   Ki = R * w_bw   puts the PI zero (Ki/Kp = R/L) on the motor pole
+ * Bandwidth 500 Hz (the model used 2 kHz, but without the real delay):
+ *   delay ~1.5 PWM periods = 75 us -> phase margin 90 - 360*f_bw*75us
+ *   = 76 deg at 500 Hz (36 deg at 2 kHz), and room if the real L is smaller
+ *   than assumed (real crossover = Kp / L_real).
+ * Result: Kp = 6.283 V/A, Ki = 8796 V/(A s). Both stay volatile, so they can
+ * still be tuned live in the Expressions view.
  * Output limit V_lim [V] on |(vd, vq)|; the bus allows at most 6 V with
  * duty = 0.5 + v/12. V_lim also caps the speed if the motor runs free.     */
+#define R_PHASE   2.8f      /* [ohm] per phase (model value; G2 measured 2.94) */
+#define L_PHASE   0.002f    /* [H]   assumed, not measured                     */
+#define F_BW_I    500.0f    /* [Hz]  current-loop bandwidth                    */
+
 volatile uint8_t ctrl_mode = 0U;          /* 0 = open loop, 1 = current loop */
 volatile float   id_ref = 0.0f;           /* [A] */
 volatile float   iq_ref = 0.0f;           /* [A] */
-volatile float   Kp_i   = 6.283f;         /* [V/A]     */
-volatile float   Ki_i   = 8796.0f;        /* [V/(A s)] */
+volatile float   Kp_i   = L_PHASE * TWO_PI * F_BW_I;   /* = 6.283 V/A     */
+volatile float   Ki_i   = R_PHASE * TWO_PI * F_BW_I;   /* = 8796 V/(A s)  */
 volatile float   V_lim  = 2.0f;           /* [V], max 6 */
 volatile float   I_trip = 1.2f;           /* [A] any phase above this -> driver off */
 volatile float   vd = 0.0f, vq = 0.0f;    /* PI outputs [V] */
 volatile float   vd_avg = 0.0f, vq_avg = 0.0f;  /* 100 ms averages [V] */
 volatile uint8_t drv_on = 0U;             /* 1 = DRV8313 enabled (set by main) */
 volatile uint8_t trip = 0U;               /* 1 = overcurrent trip happened */
+
+/* --- speed estimate (Stage H) --------------------------------------------
+ * The encoder angle changes only every ~0.9 ms (one PWM frame), in steps,
+ * so differentiating it every 50 us would give spikes. Instead:
+ *   1. every SPEED_N ISRs (5 ms) take the change in encoder counts,
+ *      wrapped to -2048..+2047 (handles the 4095 -> 0 jump),
+ *   2. raw speed = change / 5 ms, converted to rpm (1 count per 5 ms
+ *      = 60 / (4096 * 0.005) = 2.93 rpm),
+ *   3. low-pass filter: speed += SPEED_ALPHA * (raw - speed),
+ *      time constant about 5 ms * (1 - a) / a = 20 ms for a = 0.2.
+ * Sign: positive in the direction +iq drives and theta_e increases in open
+ * loop, i.e. DEcreasing encoder counts (the encoder counts the other way).
+ * Wrap limit: 2048 counts per 5 ms = 6000 rpm, far above this motor.      */
+#define SPEED_N         100U                          /* 100 ISRs = 5 ms */
+#define SPEED_T         ((float)SPEED_N * TS)         /* 0.005 s         */
+#define SPEED_ALPHA     0.2f
+#define RPM_PER_COUNT   (60.0f / (4096.0f * SPEED_T)) /* 2.93 rpm        */
+
+volatile float speed_rpm_raw = 0.0f;      /* unfiltered, every 5 ms [rpm] */
+volatile float speed_rpm     = 0.0f;      /* filtered [rpm] (mechanical)  */
+volatile float omega_e       = 0.0f;      /* filtered, electrical [rad/s] */
 
 /* Read the latest encoder PWM frame from CAPTURE_0. Called every 50 us from
  * the ISR; a new frame arrives only every ~0.9 ms.
@@ -246,6 +276,24 @@ void Current_Sample_ISR(void) {
     /* ---- 1b. rotor angle from the encoder (kept until a new frame) ------- */
     (void)encoder_read();
 
+    /* ---- 1b'. speed estimate every 5 ms (see SPEED_N above) -------------- */
+    {
+        static uint32_t spd_n = 0U;
+        static int32_t  spd_last = -1;            /* -1: no previous sample yet */
+        if (++spd_n >= SPEED_N) {
+            spd_n = 0U;
+            int32_t c = enc_counts;
+            if (spd_last < 0) spd_last = c;
+            int32_t d = c - spd_last;             /* counts moved in 5 ms */
+            if (d >  2047) d -= 4096;             /* crossed 4095 -> 0    */
+            if (d < -2048) d += 4096;             /* crossed 0 -> 4095    */
+            spd_last = c;
+            speed_rpm_raw = -(float)d * RPM_PER_COUNT;   /* minus: see sign note */
+            speed_rpm += SPEED_ALPHA * (speed_rpm_raw - speed_rpm);
+            omega_e = speed_rpm * (TWO_PI / 60.0f) * (float)POLE_PAIRS;
+        }
+    }
+
     /* ---- 1c. Clarke + Park: id, iq (fed back when ctrl_mode = 1) --------
      * Clarke (amplitude-invariant, ia + ib + ic = 0):
      *   i_alpha = ia
@@ -362,8 +410,8 @@ int main(void) {
     PWM_CCU8_Start(&PWM_CCU8_1);   /* CCU80 slice 1: P5.10 (C)           */
 
     CAPTURE_Start(&CAPTURE_0);     /* encoder PWM capture on P1.1        */
-    SEGGER_RTT_WriteString(0, "\r\nStage G: current loop (ctrl_mode 0 = open loop, 1 = FOC)\r\n");
-    SEGGER_RTT_WriteString(0, "counts th_rot[deg] th_e[deg] ia[mA] ib[mA] id[mA] iq[mA] vd[mV] vq[mV] frames EN mode\r\n");
+    SEGGER_RTT_WriteString(0, "\r\nStage H: speed estimate (ctrl_mode 0 = open loop, 1 = FOC current loop)\r\n");
+    SEGGER_RTT_WriteString(0, "counts th_rot[deg] th_e[deg] ia[mA] ib[mA] id[mA] iq[mA] vd[mV] vq[mV] rpm frames EN mode\r\n");
     uint32_t last_print = 0U;
     uint32_t last_frames = 0U;
 
@@ -385,7 +433,7 @@ int main(void) {
         if ((uint32_t)(isr_count - last_print) >= 2000U) {
             last_print = isr_count;
             uint32_t fr = enc_frames;
-            SEGGER_RTT_printf(0, "%4d %3u %3u %5d %5d %5d %5d %5d %5d %3u %u %u\r\n",
+            SEGGER_RTT_printf(0, "%4d %3u %3u %5d %5d %5d %5d %5d %5d %5d %3u %u %u\r\n",
                 (int)enc_counts,
                 (unsigned)(theta_rot * 57.2958f),
                 (unsigned)(theta_e * 57.2958f),
@@ -395,6 +443,7 @@ int main(void) {
                 (int)(iq_avg * 1000.0f),
                 (int)(vd_avg * 1000.0f),
                 (int)(vq_avg * 1000.0f),
+                (int)speed_rpm,
                 (unsigned)(fr - last_frames),
                 (unsigned)drv_on,
                 (unsigned)ctrl_mode);
