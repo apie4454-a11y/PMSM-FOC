@@ -92,6 +92,9 @@ volatile uint32_t enc_mech_ddeg = 0U;             /* mech angle, 0.1 deg   */
 volatile uint32_t enc_elec_deg = 0U;              /* raw electrical angle, deg (no offset) */
 volatile uint32_t enc_frames = 0U;                /* new encoder frames (~1100 per s) */
 volatile float    theta_rot = 0.0f;               /* rotor electrical angle [rad] */
+#define ENC_MAX_JUMP    200    /* [counts] max plausible change between frames */
+#define ENC_MAX_REJECT  3U     /* accept anyway after this many rejects in a row */
+volatile uint32_t enc_rejects = 0U;               /* rejected readings (total) */
 
 /* --- Clarke / Park ------------------------------------------------------- */
 volatile float i_alpha = 0.0f, i_beta = 0.0f;     /* stator frame [A]      */
@@ -179,6 +182,32 @@ static uint8_t encoder_read(void) {
     int32_t c = (int32_t)(((float)high / (float)period) * ENC_FRAME - ENC_HEADER + 0.5f);
     if (c < 0)    c = 0;
     if (c > 4095) c = 4095;
+
+    /* Plausibility check (Stage H fix). Bad single readings were seen near
+     * the 4095 -> 0 wrap (speed spikes of +787 / -315 rpm, i.e. jumps of
+     * ~1500 counts). There the PWM has an extremely short high or low pulse,
+     * which the capture can misread. A real rotor cannot jump far between
+     * two frames: even 2000 rpm is 2000/60*4096/1100 = 124 counts per frame.
+     * So a reading that differs from the last accepted one by more than
+     * ENC_MAX_JUMP counts (wrapped) is rejected and the old angle is kept.
+     * Re-sync: after ENC_MAX_REJECT rejections in a row the new value is
+     * accepted anyway, so a wrong "last" value cannot lock the angle.      */
+    {
+        static int32_t  last_ok = -1;             /* -1: nothing accepted yet */
+        static uint32_t n_rej = 0U;
+        if (last_ok >= 0) {
+            int32_t d = c - last_ok;
+            if (d >  2047) d -= 4096;             /* shortest way round */
+            if (d < -2048) d += 4096;
+            if ((d > ENC_MAX_JUMP || d < -ENC_MAX_JUMP) && n_rej < ENC_MAX_REJECT) {
+                n_rej++;
+                enc_rejects++;
+                return 0U;                        /* keep the previous angle */
+            }
+        }
+        n_rej = 0U;
+        last_ok = c;
+    }
     enc_counts    = c;
     enc_mech_ddeg = ((uint32_t)c * 3600U) / 4096U;
     enc_elec_deg  = (((uint32_t)c * POLE_PAIRS) % 4096U) * 360U / 4096U;
@@ -410,10 +439,11 @@ int main(void) {
     PWM_CCU8_Start(&PWM_CCU8_1);   /* CCU80 slice 1: P5.10 (C)           */
 
     CAPTURE_Start(&CAPTURE_0);     /* encoder PWM capture on P1.1        */
-    SEGGER_RTT_WriteString(0, "\r\nStage H: speed estimate (ctrl_mode 0 = open loop, 1 = FOC current loop)\r\n");
-    SEGGER_RTT_WriteString(0, "counts th_rot[deg] th_e[deg] ia[mA] ib[mA] id[mA] iq[mA] vd[mV] vq[mV] rpm frames EN mode\r\n");
+    SEGGER_RTT_WriteString(0, "\r\nStage H: speed estimate + encoder plausibility check (ctrl_mode 0 = open loop, 1 = FOC current loop)\r\n");
+    SEGGER_RTT_WriteString(0, "counts th_rot[deg] th_e[deg] ia[mA] ib[mA] id[mA] iq[mA] vd[mV] vq[mV] rpm frames EN mode rej\r\n");
     uint32_t last_print = 0U;
     uint32_t last_frames = 0U;
+    uint32_t last_rej = 0U;
 
     /* Driver stays OFF (P1.0 initial level Low) until the button is pressed.
      * The current offsets are calibrated during the first 0.2 s, while the
@@ -429,11 +459,13 @@ int main(void) {
 
         /* ---- print every 100 ms (2000 ISRs at 20 kHz) --------------------
          * SEGGER_RTT_printf has no %f: angles in degrees, currents in mA.
-         * frames = new encoder frames in the last 100 ms (expect ~111).    */
+         * frames = new encoder frames in the last 100 ms (expect ~111).
+         * rej = encoder readings rejected as implausible in the last 100 ms. */
         if ((uint32_t)(isr_count - last_print) >= 2000U) {
             last_print = isr_count;
             uint32_t fr = enc_frames;
-            SEGGER_RTT_printf(0, "%4d %3u %3u %5d %5d %5d %5d %5d %5d %5d %3u %u %u\r\n",
+            uint32_t rj = enc_rejects;
+            SEGGER_RTT_printf(0, "%4d %3u %3u %5d %5d %5d %5d %5d %5d %5d %3u %u %u %u\r\n",
                 (int)enc_counts,
                 (unsigned)(theta_rot * 57.2958f),
                 (unsigned)(theta_e * 57.2958f),
@@ -446,8 +478,10 @@ int main(void) {
                 (int)speed_rpm,
                 (unsigned)(fr - last_frames),
                 (unsigned)drv_on,
-                (unsigned)ctrl_mode);
+                (unsigned)ctrl_mode,
+                (unsigned)(rj - last_rej));
             last_frames = fr;
+            last_rej = rj;
         }
 
         /* BUTTON2 (P15.12) is active low: 0 = pressed */
