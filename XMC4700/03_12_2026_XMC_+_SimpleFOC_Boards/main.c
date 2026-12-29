@@ -218,6 +218,71 @@ volatile float iq_ref_w   = 0.0f;         /* speed-loop output = iq command [A] 
  * the static clamp let the integrator wind to 300 mA on top of 61 mA FF).   */
 volatile uint8_t aw_dyn   = 1U;
 
+/* --- inductance step test (ctrl_mode 0 only) --------------------------------
+ * At standstill the motor seen along one fixed voltage direction is R and L in
+ * series. A voltage step from V0 to V1 makes the current move exponentially
+ * from I0 to I1 with tau = L / R:  i(t) = I1 + (I0 - I1) * exp(-t/tau).
+ * Fitting tau and taking R_inc = (V1 - V0) / (I1 - I0) from the same capture
+ * gives L = tau * R_inc. R_inc is the incremental resistance (what the
+ * exponential actually sees); it leaves out constant voltage offsets such as
+ * switch drops, which V/I would wrongly count as resistance.
+ * Use: ctrl_mode 0, f_target 0, theta_e fixed, V_amp = V0 (rotor aligned),
+ *      L_V1 = step target, then L_test = 1. The ISR records LT_PRE samples at
+ *      V0, switches to L_V1, records the rest, then returns to V0 and main
+ *      prints the capture (one line per 50 us sample).                       */
+#define LT_N    200U                      /* samples = 10 ms (~15 tau if L = 2 mH) */
+#define LT_PRE  10U                       /* samples before the step */
+volatile uint8_t L_test = 0U;             /* 1 = start, 2 = capturing, 3 = ready to print */
+volatile float   L_V1   = 2.0f;           /* [V] step target amplitude */
+static float     lt_ia[LT_N], lt_ib[LT_N];
+static uint32_t  lt_idx = 0U;
+static float     lt_V0  = 0.0f;
+
+/* --- inductance sine test (ctrl_mode 0 only) --------------------------------
+ * V_amp = Z_Vdc + Z_Vac*sin(2 pi f t) along the fixed direction theta_e (the
+ * rotor's d-axis after aligning; the DC part holds the rotor and keeps the
+ * current away from zero). The current along theta_e is demodulated (lock-in)
+ * over Z_N samples after Z_SETTLE samples:
+ *   I_ac = 2/N * sqrt(S^2 + C^2),  S = sum i*sin, C = sum i*cos,  I_dc = sum i / N
+ * |Z| = V_ac / I_ac = sqrt(R^2 + (w L)^2), so L = sqrt(|Z|^2 - R^2) / w.
+ * Only the AMPLITUDE is used for L: the phase also contains the 1-2 sample
+ * delay of the PWM update, which is as large as the L effect itself.
+ * The 50 Hz point gives R (w L is negligible there), from the same run.
+ * One Z_test = 1 runs all frequencies in Z_FREQ, 1 s each, then prints.      */
+#define Z_SETTLE 2000U                    /* 0.1 s to settle before measuring */
+#define Z_N      20000U                   /* 1 s: an integer number of cycles */
+#define Z_NF     4U
+static const float Z_FREQ[Z_NF] = { 50.0f, 1000.0f, 2000.0f, 3000.0f };
+volatile uint8_t Z_test = 0U;             /* 1 = start, 2 = running, 3 = ready to print */
+volatile float   Z_Vdc  = 1.0f;           /* [V] DC part */
+volatile float   Z_Vac  = 0.5f;           /* [V] AC amplitude */
+static float     z_idc[Z_NF], z_iac[Z_NF], z_ph[Z_NF];
+static uint32_t  z_k = 0U, z_fi = 0U;
+static float     z_S = 0.0f, z_C = 0.0f, z_D = 0.0f, z_arg = 0.0f, z_Vsave = 0.0f;
+
+/* --- J-Scope live plot over RTT (channel 1) ---------------------------------
+ * J-Scope (RTT mode) looks for an RTT up-channel named "JScope_<format>":
+ * t4 = 32-bit timestamp in us (must be first), f4 = 32-bit float.
+ * The ISR writes one packet {t, s1, s2, s3, s4} every js_div periods, so the
+ * points sit exactly on the 50 us grid (HSS mode reads memory at random times
+ * instead). NO_BLOCK_SKIP: if the PC falls behind, packets are dropped, the
+ * ISR never waits. Text (channel 0) keeps working alongside.
+ * js_sel chooses what s1..s4 are (units: A, V, rpm, rad):
+ *   0: ia, ib, id, iq                  phase and dq currents
+ *   1: iq_cmd, iq, vq, vd              current loop
+ *   2: rpm_cmd, speed_rpm, iq_ref_w, iw_int   speed loop
+ *   3: theta_e, theta_rot, ia, V_amp   angles / open-loop tests
+ * js_div: 1 = 20 kHz, 4 = 5 kHz, 10 = 2 kHz (20 bytes per packet). Each
+ * packet carries the average of the js_div samples since the last one.     */
+#define JS_CH  1U
+volatile uint8_t  js_sel = 0U;
+volatile uint32_t js_div = 10U;
+volatile uint32_t js_drop = 0U;           /* packets that did not fit (PC too slow) */
+static uint8_t    js_buf[4096];
+#pragma pack(push, 1)
+typedef struct { uint32_t t_us; float s1, s2, s3, s4; } js_pkt_t;
+#pragma pack(pop)
+
 /* Read the latest encoder PWM frame from CAPTURE_0. Called every 50 us from
  * the ISR; a new frame arrives only every ~0.9 ms.
  *
@@ -485,6 +550,52 @@ void Current_Sample_ISR(void) {
         if (theta_e >= TWO_PI) theta_e -= TWO_PI;
         if (theta_e < 0.0f)    theta_e += TWO_PI;
 
+        /* inductance step test: the current sampled now answers the duty set
+         * in the previous ISR, so the first sample after the change is at
+         * about t = 0 and the response shows from the next one on.          */
+        if (L_test == 1U && drv_on && cal_done) {
+            lt_idx = 0U;
+            lt_V0  = V_amp;
+            L_test = 2U;
+        }
+        if (L_test == 2U) {
+            lt_ia[lt_idx] = ia;
+            lt_ib[lt_idx] = ib;
+            lt_idx++;
+            if (lt_idx == LT_PRE) V_amp = L_V1;          /* the step */
+            if (lt_idx >= LT_N) { V_amp = lt_V0; L_test = 3U; }
+        }
+
+        /* inductance sine test (lock-in over 1 s per frequency) */
+        if (Z_test == 1U && drv_on && cal_done) {
+            z_fi = 0U; z_k = 0U; z_arg = 0.0f;
+            z_S = z_C = z_D = 0.0f;
+            z_Vsave = V_amp;
+            Z_test = 2U;
+        }
+        if (Z_test == 2U) {
+            float ce = cosf(theta_e), se = sinf(theta_e);
+            float iv = ia * ce + (ia + 2.0f * ib) * 0.5773503f * se;  /* current along theta_e */
+            float sn = sinf(z_arg), cs = cosf(z_arg);
+            if (z_k >= Z_SETTLE) {
+                z_S += iv * sn;
+                z_C += iv * cs;
+                z_D += iv;
+            }
+            V_amp = Z_Vdc + Z_Vac * sn;
+            z_arg += TWO_PI * Z_FREQ[z_fi] * TS;
+            if (z_arg >= TWO_PI) z_arg -= TWO_PI;
+            z_k++;
+            if (z_k >= Z_SETTLE + Z_N) {
+                z_idc[z_fi] = z_D / (float)Z_N;
+                z_iac[z_fi] = 2.0f / (float)Z_N * sqrtf(z_S * z_S + z_C * z_C);
+                z_ph[z_fi]  = atan2f(z_C, z_S);       /* current vs voltage, incl. delay */
+                z_fi++;
+                z_k = 0U; z_arg = 0.0f; z_S = z_C = z_D = 0.0f;
+                if (z_fi >= Z_NF) { V_amp = z_Vsave; Z_test = 3U; }
+            }
+        }
+
         va = V_amp * cosf(theta_e);
         vb = V_amp * cosf(theta_e - TWO_PI / 3.0f);
         vc = V_amp * cosf(theta_e + TWO_PI / 3.0f);
@@ -552,6 +663,39 @@ void Current_Sample_ISR(void) {
     PWM_CCU8_SetDutyCycleSymmetric(&PWM_CCU8_0, XMC_CCU8_SLICE_COMPARE_CHANNEL_1, volt_to_duty(va));
     PWM_CCU8_SetDutyCycleSymmetric(&PWM_CCU8_0, XMC_CCU8_SLICE_COMPARE_CHANNEL_2, volt_to_duty(vb));
     PWM_CCU8_SetDutyCycleSymmetric(&PWM_CCU8_1, XMC_CCU8_SLICE_COMPARE_CHANNEL_1, volt_to_duty(vc));
+
+    /* ---- 4. J-Scope packet (see js_sel above) -----------------------------
+     * Every ISR the four signals are added up; every js_div ISRs their
+     * AVERAGE is sent. Averaging (instead of sending every js_div-th sample)
+     * cuts the white sensor noise by sqrt(js_div) and stops it folding into
+     * the plot, at no cost in time resolution (one point per js_div anyway).
+     * Exception js_sel 3: angles are sent as the last sample, because the
+     * average across the 2pi -> 0 wrap would be meaningless.               */
+    {
+        static uint32_t js_n = 0U;
+        static float a1 = 0.0f, a2 = 0.0f, a3 = 0.0f, a4 = 0.0f;
+        float s1, s2, s3, s4;
+        switch (js_sel) {
+        case 1U:  s1 = (ctrl_mode == 2U) ? iq_ref_w : iq_ref;
+                  s2 = iq; s3 = vq; s4 = vd;                         break;
+        case 2U:  s1 = rpm_cmd; s2 = speed_rpm;
+                  s3 = iq_ref_w; s4 = iw_int;                        break;
+        case 3U:  s1 = theta_e; s2 = theta_rot; s3 = ia; s4 = V_amp; break;
+        default:  s1 = ia; s2 = ib; s3 = id; s4 = iq;                break;
+        }
+        a1 += s1; a2 += s2; a3 += s3; a4 += s4;
+        uint32_t div = (js_div == 0U) ? 1U : js_div;
+        if (++js_n >= div) {
+            float k = 1.0f / (float)js_n;
+            js_pkt_t p;
+            p.t_us = isr_count * 50U;
+            if (js_sel == 3U) { p.s1 = s1; p.s2 = s2; p.s3 = a3 * k; p.s4 = s4; }
+            else              { p.s1 = a1 * k; p.s2 = a2 * k; p.s3 = a3 * k; p.s4 = a4 * k; }
+            js_n = 0U;
+            a1 = a2 = a3 = a4 = 0.0f;
+            if (SEGGER_RTT_WriteNoLock(JS_CH, &p, sizeof(p)) == 0U) js_drop++;
+        }
+    }
 }
 
 int main(void) {
@@ -559,11 +703,17 @@ int main(void) {
         while(1);
     }
 
+    /* J-Scope channel (RTT channel 1): set up before the PWM starts the ISR,
+     * which writes to it. */
+    SEGGER_RTT_ConfigUpBuffer(JS_CH, "JScope_t4f4f4f4f4", js_buf, sizeof(js_buf),
+                              SEGGER_RTT_MODE_NO_BLOCK_SKIP);
+
     /* PWM start also starts the period-match -> ADC trigger -> ISR chain */
     PWM_CCU8_Start(&PWM_CCU8_0);   /* CCU80 slice 2: P0.3 (A), P2.11 (B) */
     PWM_CCU8_Start(&PWM_CCU8_1);   /* CCU80 slice 1: P5.10 (C)           */
 
     CAPTURE_Start(&CAPTURE_0);     /* encoder PWM capture on P1.1        */
+
     SEGGER_RTT_WriteString(0, "\r\nStage I2: speed loop + feed-forward ff_fric/ff_emf (ctrl_mode 0 = open loop, 1 = FOC current loop, 2 = FOC speed loop)\r\n");
     SEGGER_RTT_WriteString(0, "counts th_rot[deg] th_e[deg] ia[mA] ib[mA] id[mA] iq[mA] vd[mV] vq[mV] rpm frames EN mode rej rpm_cmd ff(fric,emf,aw) iq_ff[mA] iw_int[mA] iq_int[mV]\r\n");
     uint32_t last_print = 0U;
@@ -612,6 +762,48 @@ int main(void) {
                 (int)(iq_int * 1000.0f));
             last_frames = fr;
             last_rej = rj;
+        }
+
+        /* ---- inductance step test: print the capture once ----------------
+         * i_vec = current along the voltage direction theta_e:
+         *   i_alpha = ia, i_beta = (ia + 2 ib)/sqrt3,
+         *   i_vec = i_alpha cos(theta_e) + i_beta sin(theta_e)
+         * 2 ms pause per line so the 1 KB RTT buffer never overflows.       */
+        if (L_test == 3U) {
+            float c = cosf(theta_e), s = sinf(theta_e);
+            SEGGER_RTT_printf(0, "# L step test: V0 = %d mV, V1 = %d mV, theta_e = %u deg, Ts = 50 us, sample %u is at t = 0 (first after the step: next one)\r\n",
+                (int)(lt_V0 * 1000.0f), (int)(L_V1 * 1000.0f),
+                (unsigned)(theta_e * 57.2958f), (unsigned)LT_PRE);
+            SEGGER_RTT_WriteString(0, "# k ia[mA] ib[mA] i_vec[mA]\r\n");
+            for (uint32_t k = 0U; k < LT_N; k++) {
+                float a = lt_ia[k], b = lt_ib[k];
+                float iv = a * c + (a + 2.0f * b) * 0.5773503f * s;
+                SEGGER_RTT_printf(0, "%3u %5d %5d %5d\r\n", (unsigned)k,
+                    (int)(a * 1000.0f), (int)(b * 1000.0f), (int)(iv * 1000.0f));
+                delay_ms(2);
+            }
+            SEGGER_RTT_WriteString(0, "# end of L step test\r\n");
+            L_test = 0U;
+        }
+
+        /* ---- inductance sine test: print one line per frequency ----------
+         * |Z| = V_ac / I_ac in milliohm; analysis (R from 50 Hz, L per
+         * frequency, PWM staircase correction) is done afterwards.           */
+        if (Z_test == 3U) {
+            SEGGER_RTT_printf(0, "# Z sine test: Vdc = %d mV, Vac = %d mV, theta_e = %u deg, 1 s per frequency\r\n",
+                (int)(Z_Vdc * 1000.0f), (int)(Z_Vac * 1000.0f), (unsigned)(theta_e * 57.2958f));
+            SEGGER_RTT_WriteString(0, "# f[Hz] Idc[mA] Iac[0.1mA] phase[0.1deg] |Z|[mOhm]\r\n");
+            for (uint32_t k = 0U; k < Z_NF; k++) {
+                SEGGER_RTT_printf(0, "%5u %5d %6d %6d %6d\r\n",
+                    (unsigned)Z_FREQ[k],
+                    (int)(z_idc[k] * 1000.0f),
+                    (int)(z_iac[k] * 10000.0f),
+                    (int)(z_ph[k] * 572.958f),
+                    (int)(Z_Vac / z_iac[k] * 1000.0f));
+                delay_ms(2);
+            }
+            SEGGER_RTT_WriteString(0, "# end of Z sine test\r\n");
+            Z_test = 0U;
         }
 
         /* BUTTON2 (P15.12) is active low: 0 = pressed */
