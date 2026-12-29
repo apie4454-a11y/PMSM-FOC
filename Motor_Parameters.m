@@ -12,7 +12,7 @@ motor.R = motor.R_phase;           % dq model uses the per-phase value (amplitud
 %motor.R = 8.4;                     % INCORRECT (kept for reference): R is not scaled by 3/2 in the dq model
 
 % Phase inductance [H]
-motor.L_phase = 0.002;             % Per-phase inductance (2 mH)
+motor.L_phase = 0.00024;             % Per-phase inductance (0.24 mH)
 motor.L = motor.L_phase;           % dq model uses the per-phase value (Ld = Lq = L for this surface PMSM)
 %motor.L = 0.003;                   % INCORRECT (kept for reference): L is not scaled by 3/2 in the dq model
 
@@ -76,7 +76,7 @@ inverter.fsw = 20e3;               % 20 kHz switching frequency
 inverter.Ts = 1 / inverter.fsw;    % Control sampling time
 
 % DC-link voltage [V]
-inverter.Vdc = 36;                 % Sine-triangle: 13.1 V needed per phase at 2262 rpm, 1 A -> 30 V with 15% margin; 36 V for headroom
+inverter.Vdc = 6;                 % Sine-triangle: 13.1 V needed per phase at 2262 rpm, 1 A -> 30 V with 15% margin; 36 V for headroom
 
 %% ========== CONTROL LOOP PARAMETERS ==========
 % Target Bandwidth for Current Loops [Hz]
